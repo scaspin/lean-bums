@@ -1,0 +1,134 @@
+# clams-lean
+
+A Lean 4 port of the CLAMS memory-safety contracts (the `check_mem_safe` annotations checked by
+BUMS) together with:
+
+- a concrete AArch64 semantics written from Arm's ASL pseudocode and differentially tested
+  against real hardware;
+- a symbolic checker for AArch64 functions with a machine-checked soundness theorem
+  (`ClamsCert.check_sound`);
+- a bridge from CLAMS contracts to google/anneal's assembly-boundary validity
+  (`ClamsAnneal.safe_run_is_anneal_valid`).
+
+The checker takes an optional certificate: abstract states at chosen program points ("cut points").
+It can find those itself (`ClamsCert.search`), so the same checker covers both "certificate
+from outside, checked in Lean" and "search inside Lean".
+
+Lean `v4.35.0` (anneal's pin). No `sorry`. The soundness theorem depends only on
+`propext`, `Classical.choice` and `Quot.sound`. Nothing uses `native_decide` or `bv_decide`,
+since both add a native-evaluation axiom.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `lean-toolchain`, `lakefile.toml`, `lake-manifest.json` | Lake project. `Trusted` and `Anneal` are built from `vendor/anneal` via `srcDir`. |
+| `fetch-anneal.sh` | Clones google/anneal at the pinned commit `ed461310` into `vendor/anneal` (gitignored). Only `ClamsAnneal` needs it. |
+| **`ClamsSpec/`** | **The specification.** Imports only `Init`, so it can sit inside anneal's trusted spec layer. |
+| `ClamsSpec/Term.lean` | Contract expressions: `Term`, `Cmp`, exact `Int` semantics for every operator (`Bits.zext/sext/clz`, Euclidean `/` and `%` as in z3). |
+| `ClamsSpec/Contract.lean` | `Contract` (regions, entry bindings, cells, element facts, invariants, return conditions, red zone, ...) and `Lowering`, a `StateM` with one function per BUMS builder call (`addRegion`, `addAbstractFrom`, `addInvariant`, `returnThroughPointer`, ...). Per-ISA argument registers, stack slots and callee-saved sets. |
+| `ClamsSpec/Meaning.lean` | What a contract means. `Describes θ m` (the entry machine satisfies the contract under valuation `θ`), `Allows` (an access lies in the stack frame or in a declared extent with the right permission), `Returns` (return conditions plus callee-saved registers restored), `Contract.Safe`, and `Contract.SafeOnStack` (`Safe` plus `StackClear`: the callee may use `reserve` bytes below `sp`, and no caller buffer lies there). |
+| **`ClamsExamples/`** | |
+| `ClamsExamples/Checks.lean` | `decide` sanity checks on the spec: bit operations, argument placement, a small contract. |
+| `ClamsExamples/Bignum.lean` | Generated, not hand-written: every `check_mem_safe` contract in `bignum-playground`, emitted by `bums-check --emit-lean` (73 contracts). |
+| **`ClamsArm/`** | **The machine.** |
+| `ClamsArm/Syntax.lean` | AArch64 instruction subset (`Instr`): add/sub (shifted, immediate, with carry), logical, movz/movk, conditional select/compare, madd/msub, umulh/smulh, variable shifts, extr, sbfx/ubfx, loads/stores (offset, pre- and post-index, pairs), branches, ret. Register 31 is SP or ZR exactly as ASL decides per form. |
+| `ClamsArm/Semantics.lean` | `exec : Instr → State → Option (State × List Access)`, following ASL (`AddWithCarry`, `ConditionHolds`, `ShiftReg`, `X[]`/`SP[]`, little-endian memory). UNPREDICTABLE cases (writeback onto the transfer register, `ldp` with equal registers) return `none`. Every load and store reports an `Access` with the stack pointer the frame rule uses. |
+| `ClamsArm/Machine.lean` | Trusted glue for the theorem statement: `view` (machine state as a `MachineView`), `Steps` (finite executions), `Runs p entry` (every prefix of a run from `entry`, with its exit state if it reaches `ret`). |
+| `ClamsArm/Parse.lean` | GNU-syntax assembly parser: `%%`-joined lines, labels, `#(16*8)+8` immediate arithmetic, aliases (`mov`, `cmp`, `cset`, `cneg`, `mul`, `lsl #k`, ...). Not trusted: the theorems are about the parsed `Program`. |
+| `ClamsArm/Run.lean`, `ClamsArmRun.lean` | Concrete interpreter and the `clams-arm-run` executable used by the difftest. |
+| **`ClamsCert/`** | **The checker and its proof.** |
+| `ClamsCert/Lin.lean` | Affine terms over contract symbols, entry registers and entry `sp`, with proved evaluation lemmas. |
+| `ClamsCert/Mem.lean` | Arithmetic modulo 2^64 (`Cg`) and byte-level memory lemmas: frame, read-after-write (proved bit by bit). |
+| `ClamsCert/Check.lean` | The checker. Abstract state: registers as affine terms or unknown, `sp`, and 8-byte stack spill slots. Accesses must fall in the frame or in a fixed-length declared region. Callee-saved registers must be restored at `ret`. `walk` explores the control-flow graph and stops at cut points, where the arriving state must be subsumed by the supplied `Inv`. `check setup p entry cuts : Bool`. |
+| `ClamsCert/Search.lean` | Finds cut-point invariants by a join fixpoint over back-edge targets (`search`), or also every `stride` instructions (`searchDense`). Untrusted: its output goes through `check`. |
+| `ClamsCert/Sound.lean` | **`check_sound : check setup p entry cuts = true → setup.contract.SafeOnStack setup.reserve (fun _ _ => []) (Runs p entry)`**, plus `check_of_parts` and `all_append_of` to split a check into separately kernel-checked pieces. |
+| **`ClamsAnneal/`** | |
+| `ClamsAnneal/Bridge.lean` | Relates `Contract.Safe` to anneal's `asmStackAccessValid` when declared regions are placed on exposed MIR allocations (`declared_access_valid`, `frame_access_valid`, `safe_run_is_anneal_valid`). |
+| **`difftest/`** | |
+| `difftest/harness.c`, `difftest/difftest.sh` | Runs each P-384 function natively and in `clams-arm-run` on random inputs and compares the output buffers and `x0`. |
+| **`bench/`** | |
+| `ClamsBench.lean` (`clams-bench-gen`) | Parses the asm, runs the compiled check and the negative controls, and writes the kernel-check files. |
+| `bench/run.sh` | Generates the files, then checks each with `lean` under a memory and time guard, reporting wall time, peak memory and the axioms of each `safe` theorem. |
+
+## The theorem
+
+For any `setup = ⟨contract, reserve⟩`, program `p`, entry pc and cut points:
+
+```
+check setup p entry cuts = true →
+  ∀ θ m, contract.Describes θ m → contract.StackClear θ m reserve →
+  ∀ b, Runs p entry m b →
+    (∀ a ∈ b.accesses, contract.Allows θ m [] a) ∧
+    (∀ exit, b.exit = some exit → contract.Returns θ m exit)
+```
+
+The trusted base is therefore `ClamsSpec`, `ClamsArm/Syntax.lean`, `ClamsArm/Semantics.lean`,
+`ClamsArm/Machine.lean` and Lean's kernel. The parser, the search and BUMS are all outside it.
+
+The checker currently handles AArch64 only, regions of literal length, no pointer-array rows
+and no return conditions. It rejects anything else, so the theorem is not affected.
+
+## Build and run
+
+```
+./fetch-anneal.sh
+lake build
+```
+
+The asm inputs come from the BUMS repository: `bums-check playgrounds/bignum-playground` runs the
+playground's build script, which leaves the preprocessed s2n-bignum sources in
+`target/bums-check/release/build/bignum-playground-*/out/`. `ClamsExamples/Bignum.lean` is
+regenerated with `bums-check playgrounds/bignum-playground --emit-lean FILE`.
+
+```
+difftest/difftest.sh ASM_DIR 200
+bench/run.sh ASM_DIR [OUT_DIR] [MEM_GB] [TIMEOUT_S]
+```
+
+`bench/run.sh` writes to `bench/out/` by default (gitignored).
+
+## Results (Apple M-series, 2026-12-09)
+
+- **Hardware difftest:** 14 functions × 200 random inputs (montinv × 100), 0 mismatches.
+- **Compiled check:** all 14 P-384 functions verified in under 0.4 s together. Negative controls are
+  rejected: shrinking any buffer, a read-only output, or a stack reserve smaller than montinv's
+  304-byte frame.
+- **Kernel check** (`decide +kernel`, one theorem per piece, then `check_sound`):
+
+| Input | Cut points | Certificate size | Wall | Peak memory |
+|---|---|---|---|---|
+| 13 straight-line functions (11–276 instructions) | none | 0 | 14 s for all 13 | 1.7 GB |
+| montinv_p384 (1272 instructions, one loop), state every 128 instructions | 11 | 15 KB | 28 s | 2.8 GB |
+| montinv, every 64 | 21 | 27 KB | 28 s | 2.8 GB |
+| montinv, every 32 | 41 | 53 KB | 28 s | 2.9 GB |
+| montinv, every 16 | 81 | 103 KB | 31 s | 3.0 GB |
+| montinv, every 8 | 160 | 204 KB | 36 s | 3.1 GB |
+| montinv, loop head only | 1 | 1 KB | killed above 12 GB | |
+| montinv, search inside the kernel | (searched) | 0 | killed above 12 GB | |
+
+Wall times include elaborating the generated program and certificate terms.
+
+### What the numbers say
+
+- **Straight-line code:** the certificate is empty and searching is free, so the two approaches coincide.
+- **Loops:** the deciding factor is how far the kernel has to execute symbolically in one go, not
+  how much arithmetic is involved. Lean's kernel evaluates lazily and keeps its reduction cache
+  until a declaration ends. A walk of several hundred instructions builds a deeply shared
+  unevaluated state and runs out of memory. A certificate with a state every 8–128 instructions
+  keeps every walk short. Each piece is its own theorem, so the cache is freed in between and
+  checking takes about 30 s at under 3.3 GB.
+- **Search inside the kernel:** this needs the long walks, so it does not finish for montinv.
+  Doing the search outside (compiled Lean, or BUMS) and checking the result in the kernel is the
+  approach that scales. The search itself takes 8–184 ms compiled.
+- **Certificate density:** below about 128 instructions, density barely changes time. Between
+  stride 8 and stride 128 it changes certificate size 14× and time by about 25%.
+
+## Gotchas
+
+- Use `decide +kernel`. Plain `decide` first evaluates in the elaborator, which is much slower.
+- Keep large checks in separate declarations. When combining pieces, nest `++` exactly as the
+  combining proof does (`a ++ (b ++ c)` with nested `all_append_of`). With mismatched nesting,
+  the definitional-equality check falls back to evaluating the walks.
+- When `lean` is killed, its stdout is lost because it is buffered. Bisect by truncating the
+  generated file.

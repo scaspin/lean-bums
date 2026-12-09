@@ -1,0 +1,34 @@
+name = "clams"
+version = "0.1.0"
+defaultTargets = ["ClamsSpec", "ClamsExamples", "ClamsAnneal", "ClamsArm", "ClamsCert", "clams-arm-run", "clams-bench-gen"]
+
+[[lean_lib]]
+name = "ClamsSpec"
+
+[[lean_lib]]
+name = "ClamsExamples"
+
+[[lean_lib]]
+name = "ClamsAnneal"
+
+[[lean_lib]]
+name = "ClamsArm"
+
+[[lean_exe]]
+name = "clams-arm-run"
+root = "ClamsArmRun"
+
+[[lean_exe]]
+name = "clams-bench-gen"
+root = "ClamsBench"
+
+[[lean_lib]]
+name = "Trusted"
+srcDir = "vendor/anneal/trusted/lean"
+
+[[lean_lib]]
+name = "Anneal"
+srcDir = "vendor/anneal/theory"
+
+[[lean_lib]]
+name = "ClamsCert"
