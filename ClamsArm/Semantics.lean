@@ -19,6 +19,8 @@ structure State where
   flags : Flags
   mem : BitVec 64 → BitVec 8
   pc : Nat
+  codeBase : BitVec 64
+  dataBase : BitVec 64
 
 def State.readX (s : State) (n : Nat) : BitVec 64 :=
   if n = 31 then 0 else s.x n
@@ -133,6 +135,32 @@ def writebackOverlaps (a : Address) (rt : Nat) : Bool :=
 
 def State.next (s : State) : State := { s with pc := s.pc + 1 }
 
+def pageSize : Nat := 4096
+
+def pageOf (a : BitVec 64) : BitVec 64 := BitVec.ofNat 64 (a.toNat / pageSize * pageSize)
+
+def pageOffsetOf (a : BitVec 64) : BitVec 64 := BitVec.ofNat 64 (a.toNat % pageSize)
+
+def State.returnAddress (s : State) (pc : Nat) : BitVec 64 := s.codeBase + BitVec.ofNat 64 (4 * pc)
+
+def codeIndex (codeBase target : BitVec 64) : Option Nat :=
+  let offset := (target - codeBase).toNat
+  if offset % 4 = 0 then some (offset / 4) else none
+
+def byteAt (v : BitVec 64) (i : Nat) : Nat := (v.toNat >>> (8 * i)) % 256
+
+def reverseBytesIn (container bits : Nat) (v : BitVec 64) : BitVec 64 :=
+  BitVec.ofNat 64 ((List.range (bits / 8)).foldl (fun acc i =>
+    let base := i / container * container
+    acc + byteAt v i * 2 ^ (8 * (base + (container - 1 - i % container)))) 0)
+
+def reverseBitsIn (bits : Nat) (v : BitVec 64) : BitVec 64 :=
+  BitVec.ofNat 64 ((List.range bits).foldl (fun acc i =>
+    if v.getLsbD i then acc + 2 ^ (bits - 1 - i) else acc) 0)
+
+def leadingZerosIn (bits : Nat) (v : BitVec 64) : Nat :=
+  ((List.range bits).find? fun i => v.getLsbD (bits - 1 - i)).getD bits
+
 def exec (i : Instr) (s : State) : Option (State × List Clams.Contract.Access) :=
   match i with
   | .addSub op setFlags w rd rn operand =>
@@ -208,6 +236,11 @@ def exec (i : Instr) (s : State) : Option (State × List Clams.Contract.Access) 
         BitVec.ofInt 64 (((s.readX rn).toInt * (s.readX rm).toInt) >>> 64)
       else BitVec.ofNat 64 (((s.readX rn).toNat * (s.readX rm).toNat) >>> 64)
     some ((s.writeX rd high).next, [])
+  | .reverseBytes container w rd rn =>
+    some ((s.writeX rd (reverseBytesIn container w.bits (s.readX rn))).next, [])
+  | .reverseBits w rd rn => some ((s.writeX rd (reverseBitsIn w.bits (s.readX rn))).next, [])
+  | .countLeadingZeros w rd rn =>
+    some ((s.writeX rd (BitVec.ofNat 64 (leadingZerosIn w.bits (s.readX rn)))).next, [])
   | .shiftVar shift w rd rn rm =>
     let amount := (s.readX rm).toNat % w.bits
     some ((s.writeX rd (shiftReg w (w.trunc (s.readX rn)) shift amount)).next, [])
@@ -266,7 +299,18 @@ def exec (i : Instr) (s : State) : Option (State × List Clams.Contract.Access) 
   | .testBranch nonzero rt bit target =>
     let set := (s.readX rt).getLsbD bit
     some ({ s with pc := if set == nonzero then target else s.pc + 1 }, [])
-  | .ret => none
+  | .call target =>
+    some ({ s.writeX 30 (s.returnAddress (s.pc + 1)) with pc := target }, [])
+  | .adrp rd dataOffset =>
+    some ((s.writeX rd (pageOf (s.dataBase + BitVec.ofInt 64 dataOffset))).next, [])
+  | .addPageOffset rd rn dataOffset =>
+    let offset := pageOffsetOf (s.dataBase + BitVec.ofInt 64 dataOffset)
+    some ((s.writeXorSp rd (s.readXorSp rn + offset)).next, [])
+  | .ret =>
+    match codeIndex s.codeBase (s.readX 30) with
+    | some target => some ({ s with pc := target }, [])
+    | none => none
   | .nop => some (s.next, [])
+  | .unknown _ => none
 
 end ClamsArm

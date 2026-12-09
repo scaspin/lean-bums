@@ -8,7 +8,15 @@ def runToReturn (p : Program) : Nat → State → Option State
   | fuel + 1, s =>
     match p[s.pc]? with
     | none => none
-    | some .ret => some s
+    | some .ret =>
+      match codeIndex s.codeBase (s.readX 30) with
+      | some k =>
+        if k < p.size then
+          match exec .ret s with
+          | some (s', _) => runToReturn p fuel s'
+          | none => none
+        else some s
+      | none => some s
     | some i =>
       match exec i s with
       | none => none
@@ -18,7 +26,14 @@ def bufferBase (k : Nat) : BitVec 64 := BitVec.ofNat 64 ((k + 1) * 0x100000)
 
 def entryStack : BitVec 64 := 0x7f0000
 
-def loadBuffers (buffers : List (List UInt8)) : BitVec 64 → BitVec 8 := fun a =>
+def codeBaseAddress : BitVec 64 := 0x10000000
+
+def dataBaseAddress : BitVec 64 := 0x20000a40
+
+def loadBuffers (data : Array UInt8) (buffers : List (List UInt8)) : BitVec 64 → BitVec 8 := fun a =>
+  if dataBaseAddress ≤ a && a.toNat < dataBaseAddress.toNat + data.size then
+    BitVec.ofNat 8 (data[(a - dataBaseAddress).toNat]!).toNat
+  else
   let rec find (k : Nat) : List (List UInt8) → BitVec 8
     | [] => 0
     | b :: rest =>
@@ -28,14 +43,16 @@ def loadBuffers (buffers : List (List UInt8)) : BitVec 64 → BitVec 8 := fun a 
       else find (k + 1) rest
   find 0 buffers
 
-def initialState (entry : Nat) (buffers : List (List UInt8)) (scalars : List Nat) : State where
+def initialState (entry : Nat) (data : Array UInt8) (buffers : List (List UInt8)) (scalars : List Nat) : State where
   x := fun k =>
     if k < buffers.length then bufferBase k
     else BitVec.ofNat 64 (scalars[k - buffers.length]?.getD 0)
   sp := entryStack
   flags := ⟨false, false, false, false⟩
-  mem := loadBuffers buffers
+  mem := loadBuffers data buffers
   pc := entry
+  codeBase := codeBaseAddress
+  dataBase := dataBaseAddress
 
 def readBuffer (s : State) (k length : Nat) : List UInt8 :=
   (List.range length).map fun i => (s.mem (bufferBase k + BitVec.ofNat 64 i)).toNat.toUInt8

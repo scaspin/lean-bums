@@ -31,43 +31,49 @@ since both add a native-evaluation axiom.
 | **`ClamsExamples/`** | |
 | `ClamsExamples/Checks.lean` | `decide` sanity checks on the spec: bit operations, argument placement, a small contract. |
 | `ClamsExamples/Bignum.lean` | Generated, not hand-written: every `check_mem_safe` contract in `bignum-playground`, emitted by `bums-check --emit-lean` (73 contracts). |
+| `ClamsExamples/AwsLc.lean` | Generated the same way from `crypto-playground` (aws-lc, AArch64): 84 contracts. |
 | **`ClamsArm/`** | **The machine.** |
-| `ClamsArm/Syntax.lean` | AArch64 instruction subset (`Instr`): add/sub (shifted, immediate, with carry), logical, movz/movk, conditional select/compare, madd/msub, umulh/smulh, variable shifts, extr, sbfx/ubfx, loads/stores (offset, pre- and post-index, pairs), branches, ret. Register 31 is SP or ZR exactly as ASL decides per form. |
-| `ClamsArm/Semantics.lean` | `exec : Instr → State → Option (State × List Access)`, following ASL (`AddWithCarry`, `ConditionHolds`, `ShiftReg`, `X[]`/`SP[]`, little-endian memory). UNPREDICTABLE cases (writeback onto the transfer register, `ldp` with equal registers) return `none`. Every load and store reports an `Access` with the stack pointer the frame rule uses. |
-| `ClamsArm/Machine.lean` | Trusted glue for the theorem statement: `view` (machine state as a `MachineView`), `Steps` (finite executions), `Runs p entry` (every prefix of a run from `entry`, with its exit state if it reaches `ret`). |
-| `ClamsArm/Parse.lean` | GNU-syntax assembly parser: `%%`-joined lines, labels, `#(16*8)+8` immediate arithmetic, aliases (`mov`, `cmp`, `cset`, `cneg`, `mul`, `lsl #k`, ...). Not trusted: the theorems are about the parsed `Program`. |
+| `ClamsArm/Syntax.lean` | AArch64 instruction subset (`Instr`): add/sub (shifted, immediate, with carry), logical, movz/movk, conditional select/compare, madd/msub, umulh/smulh, variable shifts, extr, sbfx/ubfx, rev/rev16/rev32, rbit, clz, loads/stores (offset, pre- and post-index, pairs), branches, `bl`, `ret`, `adrp` and the matching `add …@PAGEOFF`/`:lo12:` to a label in the file's data section, and `unknown` for any instruction outside the model. Register 31 is SP or ZR exactly as ASL decides per form. |
+| `ClamsArm/Semantics.lean` | `exec : Instr → State → Option (State × List Access)`, following ASL. The program sits at `codeBase` and its data section at `dataBase`. `bl` writes `codeBase + 4·(pc+1)` to x30, `ret` jumps to the instruction x30 addresses, and `adrp`/page-offset `add` produce the page and in-page offset of `dataBase + offset` (the linker's result, not the PC-relative encoding). `unknown` has no semantics: a run that reaches it stops (`AddWithCarry`, `ConditionHolds`, `ShiftReg`, `X[]`/`SP[]`, little-endian memory). UNPREDICTABLE cases (writeback onto the transfer register, `ldp` with equal registers) return `none`. Every load and store reports an `Access` with the stack pointer the frame rule uses. |
+| `ClamsArm/Machine.lean` | Trusted glue for the theorem statement: `view` (machine state as a `MachineView`), `Steps` (finite executions), `Runs p dataSize entry` (every prefix of a run from `entry`, with its exit state if it reaches a `ret` that leaves the program). Its assumptions about the loaded image: the caller's return address in x30 does not point into the program, and the data section `[dataBase, dataBase + dataSize)` does not wrap around 2^64. `programData dataSize` is the read-only extent of that data section; `view` exposes `dataBase` as the pseudo-register `$data`. |
+| `ClamsArm/Parse.lean` | GNU-syntax assembly parser: `%%`-joined lines, labels, `#(16*8)+8` immediate arithmetic, aliases (`mov`, `cmp`, `cset`, `cneg`, `mul`, `lsl #k`/`lsl#k`, ...), Mach-O `@PAGE`/`@PAGEOFF` and ELF `:lo12:` relocations, and `.quad`/`.long`/`.short`/`.byte`/`.align` in data sections, which become the data image. Instructions it cannot parse become `unknown` and are listed in `unsupported`. Not trusted: the theorems are about the parsed `Program`. |
 | `ClamsArm/Run.lean`, `ClamsArmRun.lean` | Concrete interpreter and the `clams-arm-run` executable used by the difftest. |
 | **`ClamsCert/`** | **The checker and its proof.** |
-| `ClamsCert/Lin.lean` | Affine terms over contract symbols, entry registers and entry `sp`, with proved evaluation lemmas. |
+| `ClamsCert/Lin.lean` | Affine terms over contract symbols, entry registers, entry `sp`, `codeBase`, `dataBase`, the opaque page `dataPage o` of `dataBase + o`, loop variables `var j`, and Euclidean quotients `quot a d` (`a / d`), with proved evaluation lemmas. |
+| `ClamsCert/Facts.lean` | Path facts (affine terms known to be ≥ 0) and `entails`: Fourier–Motzkin elimination with gcd tightening, plus `d·(a/d) ≤ a ≤ d·(a/d) + d − 1` for each quotient atom, proved sound (`entails_sound`). Substitution of loop variables (`Lin.subst`, `Env.instantiate`). |
 | `ClamsCert/Mem.lean` | Arithmetic modulo 2^64 (`Cg`) and byte-level memory lemmas: frame, read-after-write (proved bit by bit). |
-| `ClamsCert/Check.lean` | The checker. Abstract state: registers as affine terms or unknown, `sp`, and 8-byte stack spill slots. Accesses must fall in the frame or in a fixed-length declared region. Callee-saved registers must be restored at `ret`. `walk` explores the control-flow graph and stops at cut points, where the arriving state must be subsumed by the supplied `Inv`. `check setup p entry cuts : Bool`. |
-| `ClamsCert/Search.lean` | Finds cut-point invariants by a join fixpoint over back-edge targets (`search`), or also every `stride` instructions (`searchDense`). Untrusted: its output goes through `check`. |
-| `ClamsCert/Sound.lean` | **`check_sound : check setup p entry cuts = true → setup.contract.SafeOnStack setup.reserve (fun _ _ => []) (Runs p entry)`**, plus `check_of_parts` and `all_append_of` to split a check into separately kernel-checked pieces. |
+| `ClamsCert/Check.lean` | The checker. Abstract state: registers as affine terms or unknown, `sp`, 8-byte stack spill slots, path facts, the operands of the last 64-bit `subs`/`cmp`, and per-register upper bounds. The initial facts come from the contract: region bases and length symbols are non-negative, each region fits below 2^64 and within the largest object size, and every `addInvariant` comparison holds. `cbz`/`cbnz` and `b.cond` after a tracked compare add facts to each successor; `lsr #k` and `and #(2^k−1)` of an in-range value give quotients and remainders; `cset` bounds its result by 1. Accesses must fall in the frame or in a declared region, either by constant offset (literal length) or by entailment from the facts (symbolic length). Reads from the data section must lie inside it. `bl` is followed into the callee with x30 = `codeBase + 4·(pc+1)`. A `ret` whose x30 has that form continues inside the program. A `ret` whose x30 is the entry x30 returns to the caller and must have the callee-saved registers restored. Any other `ret` is rejected. A return to the caller must also meet every return condition, from a constant `x0` or a `cset` bound. `walk` explores the control-flow graph and stops at cut points, where the arriving state must be subsumed by the supplied `Inv`. An `Inv` may name loop variables: `pivots` lists the register whose arriving value each variable takes, and subsumption substitutes those values before comparing registers and entailing the invariant's facts. `check setup p entry cuts : Bool`. |
+| `ClamsCert/Search.lean` | Finds cut-point invariants by a fixpoint over back-edge targets (`search`), or also every `stride` instructions outside called subroutines (`searchDense`; a cut inside a subroutine would have to join different return addresses). When the state after one iteration differs from the first arrival by constants, it generalizes: a register with a constant step becomes the loop variable, and every register whose step is a multiple of it becomes an affine function of that variable. Candidate facts about the variable are then pruned until inductive (Houdini). Cuts downstream of a loop head are rebased onto a register that holds the variable. Otherwise it joins. Untrusted: its output goes through `check`. |
+| `ClamsCert/Sound.lean` | **`check_sound : check setup p entry cuts = true → setup.contract.SafeOnStack setup.reserve (programData setup.dataSize) (Runs p setup.dataSize entry)`**, plus `check_of_parts` and `all_append_of` to split a check into separately kernel-checked pieces. |
 | **`ClamsAnneal/`** | |
 | `ClamsAnneal/Bridge.lean` | Relates `Contract.Safe` to anneal's `asmStackAccessValid` when declared regions are placed on exposed MIR allocations (`declared_access_valid`, `frame_access_valid`, `safe_run_is_anneal_valid`). |
 | **`difftest/`** | |
-| `difftest/harness.c`, `difftest/difftest.sh` | Runs each P-384 function natively and in `clams-arm-run` on random inputs and compares the output buffers and `x0`. |
+| `difftest/harness.c`, `difftest/difftest.sh` | Runs each function of a suite (`p384`: s2n-bignum; `p256`: aws-lc `p256-armv8-asm`; `b`: aws-lc `bn_add_words`, `bn_sub_words`, `sha1_block_data_order_nohw`, `beeu_mod_inverse_vartime`) natively and in `clams-arm-run` on random inputs and compares the output buffers, and `x0` where it is a result. |
 | **`bench/`** | |
 | `ClamsBench.lean` (`clams-bench-gen`) | Parses the asm, runs the compiled check and the negative controls, and writes the kernel-check files. |
-| `bench/run.sh` | Generates the files, then checks each with `lean` under a memory and time guard, reporting wall time, peak memory and the axioms of each `safe` theorem. |
+| `bench/run.sh` | Generates the files for a suite (`p384`, `p256`, `bn`, `sha1` or `beeu`), then checks each with `lean` under a memory and time guard, reporting wall time, peak memory and the axioms of each `safe` theorem. |
 
 ## The theorem
 
-For any `setup = ⟨contract, reserve⟩`, program `p`, entry pc and cut points:
+For any `setup = ⟨contract, reserve, dataSize⟩`, program `p`, entry pc and cut points:
 
 ```
 check setup p entry cuts = true →
   ∀ θ m, contract.Describes θ m → contract.StackClear θ m reserve →
-  ∀ b, Runs p entry m b →
-    (∀ a ∈ b.accesses, contract.Allows θ m [] a) ∧
+  ∀ b, Runs p dataSize entry m b →
+    (∀ a ∈ b.accesses, contract.Allows θ m (programData dataSize θ m) a) ∧
     (∀ exit, b.exit = some exit → contract.Returns θ m exit)
 ```
+
+Every access lies in the stack frame, in a declared region with the right permission, or (reads
+only) in the program's own data section.
 
 The trusted base is therefore `ClamsSpec`, `ClamsArm/Syntax.lean`, `ClamsArm/Semantics.lean`,
 `ClamsArm/Machine.lean` and Lean's kernel. The parser, the search and BUMS are all outside it.
 
-The checker currently handles AArch64 only, regions of literal length, no pointer-array rows
-and no return conditions. It rejects anything else, so the theorem is not affected.
+The checker currently handles AArch64 only, with no pointer-array rows and no SIMD. Return
+conditions are supported for `x0` bounded by constants. It rejects anything else, so the theorem is
+not affected.
 
 ## Build and run
 
@@ -79,16 +85,19 @@ lake build
 The asm inputs come from the BUMS repository: `bums-check playgrounds/bignum-playground` runs the
 playground's build script, which leaves the preprocessed s2n-bignum sources in
 `target/bums-check/release/build/bignum-playground-*/out/`. `ClamsExamples/Bignum.lean` is
-regenerated with `bums-check playgrounds/bignum-playground --emit-lean FILE`.
+regenerated with `bums-check playgrounds/bignum-playground --emit-lean FILE`. The aws-lc sources
+and `ClamsExamples/AwsLc.lean` come from `crypto-playground` the same way.
 
 ```
-difftest/difftest.sh ASM_DIR 200
-bench/run.sh ASM_DIR [OUT_DIR] [MEM_GB] [TIMEOUT_S]
+difftest/difftest.sh p384|p256|b ASM_DIR [SEEDS]
+bench/run.sh p384|p256|bn|sha1|beeu ASM_DIR [OUT_DIR] [MEM_GB] [TIMEOUT_S] [STRIDE]
 ```
 
-`bench/run.sh` writes to `bench/out/` by default (gitignored).
+`bench/run.sh` writes to `bench/out/SUITE/` by default (gitignored).
 
 ## Results (Apple M-series, 2026-12-09)
+
+P-384 numbers are with the Step B checker (path facts carried through every walk).
 
 - **Hardware difftest:** 14 functions × 200 random inputs (montinv × 100), 0 mismatches.
 - **Compiled check:** all 14 P-384 functions verified in under 0.4 s together. Negative controls are
@@ -98,16 +107,47 @@ bench/run.sh ASM_DIR [OUT_DIR] [MEM_GB] [TIMEOUT_S]
 
 | Input | Cut points | Certificate size | Wall | Peak memory |
 |---|---|---|---|---|
-| 13 straight-line functions (11–276 instructions) | none | 0 | 14 s for all 13 | 1.7 GB |
+| 13 straight-line functions (11–276 instructions) | none | 0 | 19 s for all 13 | 1.8 GB |
 | montinv_p384 (1272 instructions, one loop), state every 128 instructions | 11 | 15 KB | 28 s | 2.8 GB |
 | montinv, every 64 | 21 | 27 KB | 28 s | 2.8 GB |
 | montinv, every 32 | 41 | 53 KB | 28 s | 2.9 GB |
-| montinv, every 16 | 81 | 103 KB | 31 s | 3.0 GB |
-| montinv, every 8 | 160 | 204 KB | 36 s | 3.1 GB |
-| montinv, loop head only | 1 | 1 KB | killed above 12 GB | |
+| montinv, every 16 | 81 | 103 KB | 32 s | 3.0 GB |
+| montinv, every 8 | 160 | 204 KB | 35 s | 3.2 GB |
+| montinv, loop head only | 1 | 1 KB | killed at the 12 GB guard (before Step B: 81 s or killed, peak 12.2 GB) | > 12 GB |
 | montinv, search inside the kernel | (searched) | 0 | killed above 12 GB | |
 
 Wall times include elaborating the generated program and certificate terms.
+
+**aws-lc P-256 (`p256-armv8-asm.S`).** The file parses to 1256 instructions, 28 of them NEON
+(`unknown`, never reached by these functions), plus a 228-byte constant table. The 12 scalar
+entry points call the internal `__ecp_nistz256_*` subroutines and read `Lpoly`, `Lord` and
+`Lone_mont` through `adrp`. Hardware difftest: 12 functions × 50 inputs, 0 mismatches. The compiled
+check finds cut points (dense stride 32) and the smallest stack reserve for each in at most 8 ms.
+Negative controls are all rejected: a 24-byte result or operand, no data section, a 24-byte data
+section, a 88-byte point, and a 256-byte reserve for `point_add`.
+
+| Function | Reserve | Cut points | Wall | Peak memory |
+|---|---|---|---|---|
+| `mul_mont`, `sqr_mont`, `sub`, `neg`, `div_by_2`, `mul_by_2`, `mul_by_3` | 16–32 | 0–1 | 2 s each | ≤ 0.8 GB |
+| `ord_mul_mont` (no branches) | 64 | 5 | 6 s | 1.0 GB |
+| `ord_sqr_mont` (loop over `rep`) | 64 | 5 | 7 s | 1.1 GB |
+| `point_double` | 224 | 4 | 10 s | 2.1 GB |
+| `point_add_affine` | 400 | 6 | 16 s | 2.8 GB |
+| `point_add` | 480 | 11 | 28 s | 2.5 GB |
+
+**aws-lc symbolic-length loops and return conditions.** The contracts are the generated ones:
+`n`-word buffers (`8·n` bytes, all lengths tied by `addInvariant`), `input_len / 64` blocks for
+SHA-1, and a 0/1 result in `w0` for the bignum and BEEU functions. Hardware difftest (suite `b`):
+4 functions × 50 inputs, 0 mismatches, covering `rev32`, `rbit` and `clz`. Negative controls are
+all rejected: an output one word short, an operand length not tied to the output length, a
+return bound of `[0, 0]`, a SHA-1 input one byte short, no `input_len ≥ 64` (the loop is a
+do-while), a 16-byte SHA-1 context, 24-byte BEEU buffers, and stack reserves below each frame.
+
+| Function | Loop invariant found | Reserve | Cut points | Search + check (compiled) | Kernel wall | Peak memory |
+|---|---|---|---|---|---|---|
+| `bn_add_words`, `bn_sub_words` | `v = x8`; pointers `p + 16·⌊n/2⌋ − 16·v`; `1 ≤ v ≤ ⌊n/2⌋` | 0 | 2 | 15–20 ms | 8 s each | 1.8 GB |
+| `sha1_block_data_order_nohw` (1018 instructions, one loop) | `v = x2`; `input + 64·⌊len/64⌋ − 64·v`; `1 ≤ v ≤ ⌊len/64⌋` | 96 | 33 | 34 ms | 20 s | 1.1 GB |
+| `beeu_mod_inverse_vartime` (three nested loops, fixed buffers) | joins only | 112 | 9 | 2 ms | 2 s | 0.5 GB |
 
 ### What the numbers say
 

@@ -1,6 +1,7 @@
 import ClamsCert
 import ClamsArm.Parse
 import ClamsExamples.Bignum
+import ClamsExamples.AwsLc
 
 open ClamsArm ClamsCert Clams Clams.Lowering
 open ClamsContracts.«bignum-playground».«src/p384.rs»
@@ -9,6 +10,11 @@ def header : String :=
   "import ClamsCert\nimport ClamsExamples.Bignum\nset_option maxRecDepth 1000000\n" ++
   "set_option maxHeartbeats 0\nopen ClamsArm ClamsCert\n" ++
   "open ClamsContracts.«bignum-playground».«src/p384.rs»\n"
+
+def p256Header : String :=
+  "import ClamsCert\nimport ClamsExamples.AwsLc\nset_option maxRecDepth 1000000\n" ++
+  "set_option maxHeartbeats 0\nopen ClamsArm ClamsCert\n" ++
+  "open ClamsContracts.«crypto-playground»\n"
 
 def chunked {α : Type} (n : Nat) (l : List α) : List (List α) :=
   let rec go : Nat → List α → List (List α)
@@ -22,12 +28,13 @@ def rightNested (names : List String) : String :=
   | [] => "[]"
   | last :: rest => rest.foldl (fun acc n => s!"{n} ++ ({acc})") last
 
-def emit (ns : String) (p : Program) (entry : Nat) (contractName : String)
-    (cuts : List (Nat × Inv)) (perChunk : Nat) (withSearch : Bool) : String := Id.run do
+def emitWith (ns : String) (progDef : String) (entry : Nat) (contractName : String)
+    (reserve dataSize : Nat) (cuts : List (Nat × Inv)) (perChunk : Nat) (withSearch : Bool) :
+    String := Id.run do
   let chunks := chunked (max 1 perChunk) cuts
   let names := (List.range chunks.length).map (s!"cuts_{·}")
-  let mut out := s!"namespace {ns}\ndef prog : Program := {reprStr p}\n"
-  out := out ++ s!"def setup : Setup := ⟨{contractName}.head!, 4096⟩\n"
+  let mut out := s!"namespace {ns}\n{progDef}"
+  out := out ++ s!"def setup : Setup := ⟨{contractName}.head!, {reserve}, {dataSize}⟩\n"
   for (name, c) in names.zip chunks do
     out := out ++ s!"def {name} : List (Nat × Inv) := {reprStr c}\n"
   out := out ++ s!"def cuts : List (Nat × Inv) := {rightNested names}\n"
@@ -40,11 +47,15 @@ def emit (ns : String) (p : Program) (entry : Nat) (contractName : String)
     | [] => "(rfl : ([] : List (Nat × Inv)).all chk = true)"
     | last :: rest => rest.foldl (fun acc n => s!"(all_append_of {n}_ok {acc})") s!"{last}_ok"
   out := out ++ s!"theorem cert : check setup prog {entry} cuts = true := check_of_parts shape entry_ok ({combined} : cuts.all chk = true)\n"
-  out := out ++ s!"theorem safe : setup.contract.SafeOnStack 4096 (fun _ _ => []) (Runs prog {entry}) := check_sound cert\n"
+  out := out ++ s!"theorem safe : setup.contract.SafeOnStack {reserve} (programData {dataSize}) (Runs prog {dataSize} {entry}) := check_sound cert\n"
   if withSearch then
     out := out ++ s!"set_option profiler true in\ntheorem searched : check setup prog {entry} (search setup prog {entry}) = true := by decide +kernel\n"
   out := out ++ s!"end {ns}\n#print axioms {ns}.safe\n"
   return out
+
+def emit (ns : String) (p : Program) (entry : Nat) (contractName : String)
+    (cuts : List (Nat × Inv)) (perChunk : Nat) (withSearch : Bool) : String :=
+  emitWith ns s!"def prog : Program := {reprStr p}\n" entry contractName 4096 0 cuts perChunk withSearch
 
 def straightLine : List (String × String × List Contract) := [
   ("bignum_add_p384", "bignum_add_p384", bignum_add_p384),
@@ -87,30 +98,223 @@ def entryOf (parsed : Parse.Parsed) (symbol : String) : IO Nat :=
   | some e => pure e
   | none => throw (IO.userError s!"no symbol {symbol}")
 
+open ClamsContracts.«crypto-playground» in
+def p256Functions : List (String × List Contract) := [
+  ("ecp_nistz256_mul_mont", «ecp_nistz256_mul_mont»),
+  ("ecp_nistz256_sqr_mont", «ecp_nistz256_sqr_mont»),
+  ("ecp_nistz256_div_by_2", «ecp_nistz256_div_by_2»),
+  ("ecp_nistz256_mul_by_2", «ecp_nistz256_mul_by_2»),
+  ("ecp_nistz256_mul_by_3", «ecp_nistz256_mul_by_3»),
+  ("ecp_nistz256_sub", «ecp_nistz256_sub»),
+  ("ecp_nistz256_neg", «ecp_nistz256_neg»),
+  ("ecp_nistz256_ord_mul_mont", «ecp_nistz256_ord_mul_mont»),
+  ("ecp_nistz256_ord_sqr_mont", «ecp_nistz256_ord_sqr_mont»),
+  ("ecp_nistz256_point_double", «ecp_nistz256_point_double»),
+  ("ecp_nistz256_point_add", «ecp_nistz256_point_add»),
+  ("ecp_nistz256_point_add_affine", «ecp_nistz256_point_add_affine»)]
+
+open ClamsContracts.«crypto-playground» in
+def bnFunctions : List (String × List Contract) := [
+  ("bn_add_words", «bn_add_words»),
+  ("bn_sub_words", «bn_sub_words»)]
+
+open ClamsContracts.«crypto-playground» in
+def sha1Functions : List (String × List Contract) := [
+  ("sha1_block_data_order_nohw", «sha1_block_data_order_nohw»)]
+
+open ClamsContracts.«crypto-playground» in
+def beeuFunctions : List (String × List Contract) := [
+  ("beeu_mod_inverse_vartime", «beeu_mod_inverse_vartime»)]
+
+structure Suite where
+  file : String
+  tag : String
+  functions : List (String × List Contract)
+
+def suiteOf : String → Option Suite
+  | "p256" => some ⟨"p256-armv8-asm", "P256", p256Functions⟩
+  | "bn" => some ⟨"bn-armv8", "Bn", bnFunctions⟩
+  | "sha1" => some ⟨"sha1-armv8", "Sha1", sha1Functions⟩
+  | "beeu" => some ⟨"p256_beeu-armv8-asm", "Beeu", beeuFunctions⟩
+  | _ => none
+
+def smallestReserve (c : Contract) (dataSize : Nat) (p : Program) (entry stride : Nat) :
+    Option (Nat × List (Nat × Inv)) :=
+  ((List.range 257).map (16 * ·)).findSome? fun reserve =>
+    let setup : Setup := ⟨c, reserve, dataSize⟩
+    let cuts := searchDense setup p entry stride
+    if check setup p entry cuts then some (reserve, cuts) else none
+
+def p256Controls (parsed : Parse.Parsed) (stride : Nat) : IO UInt32 := do
+  let dataSize := parsed.data.size
+  IO.println "negative controls (all expected false):"
+  let mulMont ← entryOf parsed "ecp_nistz256_mul_mont"
+  let pointAdd ← entryOf parsed "ecp_nistz256_point_add"
+  let shrink (name : String) (res a b : Nat) : Contract :=
+    Contract.lower .aarch64 name do
+      addAbstractFrom 0 "res"
+      addRegion .write "res" (.imm res)
+      addAbstractFrom 1 "a"
+      addRegion .read "a" (.imm a)
+      addAbstractFrom 2 "b"
+      addRegion .read "b" (.imm b)
+  for (label, c, entry, reserve, size) in [
+      ("mul_mont res 24", shrink "ecp_nistz256_mul_mont" 24 32 32, mulMont, 4096, dataSize),
+      ("mul_mont b 24", shrink "ecp_nistz256_mul_mont" 32 32 24, mulMont, 4096, dataSize),
+      ("mul_mont without data", shrink "ecp_nistz256_mul_mont" 32 32 32, mulMont, 4096, 0),
+      ("mul_mont data 24 bytes", shrink "ecp_nistz256_mul_mont" 32 32 32, mulMont, 4096, 24),
+      ("point_add a 88", shrink "ecp_nistz256_point_add" 96 88 96, pointAdd, 4096, dataSize),
+      ("point_add reserve 256", shrink "ecp_nistz256_point_add" 96 96 96, pointAdd, 256, dataSize)] do
+    let setup : Setup := ⟨c, reserve, size⟩
+    IO.println s!"  {label}: {check setup parsed.program entry (searchDense setup parsed.program entry stride)}"
+  return 0
+
+def bnVariant (name : String) (outputBytes : Term) (linkB : Bool) (hi : Int) : Contract :=
+  Contract.lower .aarch64 name do
+    requireOfReturnValue ⟨"carry", (.unsigned 32), [((.imm 0), (.imm hi))]⟩
+    addAbstractFrom 0 "output"
+    addRegion .write "output" outputBytes
+    addAbstractFrom 1 "a"
+    addRegion .read "a" (.bin .mul (.sym "a_len") (.imm 8))
+    addAbstractFrom 2 "b"
+    addRegion .read "b" (.bin .mul (.sym "b_len") (.imm 8))
+    addAbstractFrom 3 "output_len"
+    addInvariant ⟨.eq, (.sym "output_len"), (.sym "a_len")⟩
+    if linkB then addInvariant ⟨.eq, (.sym "output_len"), (.sym "b_len")⟩
+
+def bnControls (parsed : Parse.Parsed) (stride : Nat) : IO UInt32 := do
+  IO.println "negative controls (expected true for exact, false otherwise):"
+  let len8 : Term := .bin .mul (.sym "output_len") (.imm 8)
+  let mut wrong := 0
+  for symbol in ["bn_add_words", "bn_sub_words"] do
+    let entry ← entryOf parsed symbol
+    for (label, c, expected) in [
+        ("exact", bnVariant symbol len8 true 1, true),
+        ("output 8*len-8", bnVariant symbol (.bin .sub len8 (.imm 8)) true 1, false),
+        ("b unlinked", bnVariant symbol len8 false 1, false),
+        ("returns 0 only", bnVariant symbol len8 true 0, false)] do
+      let setup : Setup := ⟨c, 0, 0⟩
+      let verdict := check setup parsed.program entry (searchDense setup parsed.program entry stride)
+      if verdict ≠ expected then wrong := wrong + 1
+      IO.println s!"  {symbol} {label}: {verdict}"
+  return wrong
+
+def sha1Variant (inputBytes : Term) (atLeastOneBlock : Bool) (context : Nat) : Contract :=
+  Contract.lower .aarch64 "sha1_block_data_order_nohw" do
+    addAbstractFrom 0 "context"
+    addRegion .write "context" (.imm context)
+    addAbstractFrom 1 "input"
+    addRegion .read "input" inputBytes
+    addAbstractExpressionFrom 2 (.bin .div (.sym "input_len") (.imm 64))
+    if atLeastOneBlock then addInvariant ⟨.ge, (.sym "input_len"), (.imm 64)⟩
+
+def beeuVariant (out a n : Nat) (hi : Int) : Contract :=
+  Contract.lower .aarch64 "beeu_mod_inverse_vartime" do
+    requireOfReturnValue ⟨"ok", (.unsigned 32), [((.imm 0), (.imm hi))]⟩
+    addAbstractFrom 0 "out"
+    addRegion .write "out" (.imm out)
+    addAbstractFrom 1 "a"
+    addRegion .read "a" (.imm a)
+    addAbstractFrom 2 "n"
+    addRegion .read "n" (.imm n)
+
+def runControls (parsed : Parse.Parsed) (stride : Nat) (symbol : String)
+    (cases : List (String × Contract × Nat × Bool)) : IO UInt32 := do
+  IO.println "negative controls (expected true for exact, false otherwise):"
+  let entry ← entryOf parsed symbol
+  let mut wrong := 0
+  for (label, c, reserve, expected) in cases do
+    let setup : Setup := ⟨c, reserve, parsed.data.size⟩
+    let verdict := check setup parsed.program entry (searchDense setup parsed.program entry stride)
+    if verdict ≠ expected then wrong := wrong + 1
+    IO.println s!"  {symbol} {label}: {verdict}"
+  return wrong
+
+def sha1Controls (parsed : Parse.Parsed) (stride : Nat) : IO UInt32 :=
+  let len : Term := .sym "input_len"
+  runControls parsed stride "sha1_block_data_order_nohw" [
+    ("exact", sha1Variant len true 20, 96, true),
+    ("input len-1", sha1Variant (.bin .sub len (.imm 1)) true 20, 96, false),
+    ("no block minimum", sha1Variant len false 20, 96, false),
+    ("context 16", sha1Variant len true 16, 96, false),
+    ("reserve 80", sha1Variant len true 20, 80, false)]
+
+def beeuControls (parsed : Parse.Parsed) (stride : Nat) : IO UInt32 :=
+  runControls parsed stride "beeu_mod_inverse_vartime" [
+    ("exact", beeuVariant 32 32 32 1, 112, true),
+    ("out 24", beeuVariant 24 32 32 1, 112, false),
+    ("a 24", beeuVariant 32 24 32 1, 112, false),
+    ("n 24", beeuVariant 32 32 24 1, 112, false),
+    ("returns 0 only", beeuVariant 32 32 32 0, 112, false),
+    ("reserve 96", beeuVariant 32 32 32 1, 96, false)]
+
+def suiteMain (suite : Suite) (asmDir outDir : String) (stride : Nat) : IO UInt32 := do
+  let parsed ← load asmDir suite.file
+  let dataSize := parsed.data.size
+  let tag := suite.tag
+  IO.println s!"{suite.file}: {parsed.program.size} instructions ({parsed.unsupported.length} outside the model), {dataSize} data bytes, stride {stride}"
+  let progDef := s!"def prog : Program := {reprStr parsed.program}\n"
+  IO.FS.writeFile s!"{outDir}/{tag}_prog.lean"
+    (p256Header ++ s!"namespace {tag}\n{progDef}end {tag}\n")
+  let mut failures := 0
+  for (symbol, contracts) in suite.functions do
+    let entry ← entryOf parsed symbol
+    let t0 ← IO.monoMsNow
+    let found := smallestReserve contracts.head! dataSize parsed.program entry stride
+    let t1 ← IO.monoMsNow
+    match found with
+    | none =>
+      failures := failures + 1
+      IO.println s!"  {symbol}: not verified up to reserve 4096 ({t1 - t0} ms)"
+      for (pc, inv) in searchDense ⟨contracts.head!, 4096, dataSize⟩ parsed.program entry stride do
+        IO.println s!"    cut {pc}: {reprStr inv}"
+    | some (reserve, cuts) =>
+      IO.println s!"  {symbol}: verified, reserve {reserve}, {cuts.length} cuts, {t1 - t0} ms"
+      if suite.tag = "Bn" then
+        for (pc, inv) in cuts do
+          IO.println s!"    cut {pc}: {reprStr inv}"
+      let body := emitWith s!"{tag}.{symbol}" "" entry s!"«{symbol}»" reserve dataSize cuts 1 false
+      IO.FS.writeFile s!"{outDir}/{tag}_{symbol}.lean"
+        ((p256Header.replace "import ClamsExamples.AwsLc" s!"import ClamsExamples.AwsLc\nimport {tag}_prog") ++
+          s!"open {tag}\n" ++ body)
+  if suite.tag = "P256" then
+    return (← p256Controls parsed stride) + failures
+  if suite.tag = "Bn" then
+    return (← bnControls parsed stride) + failures
+  if suite.tag = "Sha1" then
+    return (← sha1Controls parsed stride) + failures
+  if suite.tag = "Beeu" then
+    return (← beeuControls parsed stride) + failures
+  return if failures = 0 then 0 else 1
+
 def main (args : List String) : IO UInt32 := do
+  if let [name, asmDir, outDir, stride] := args then
+    if let some suite := suiteOf name then
+      IO.FS.createDirAll outDir
+      return ← suiteMain suite asmDir outDir stride.toNat!
   let [asmDir, outDir] := args
-    | IO.eprintln "usage: clams-bench-gen ASM_DIR OUT_DIR"; return 2
+    | IO.eprintln "usage: clams-bench-gen ASM_DIR OUT_DIR | clams-bench-gen p256|bn ASM_DIR OUT_DIR STRIDE"; return 2
   IO.FS.createDirAll outDir
   IO.println "compiled check (search for cut points, then check):"
   let mut line := header
   for (file, symbol, contracts) in straightLine do
     let parsed ← load asmDir file
     let entry ← entryOf parsed symbol
-    let setup : Setup := ⟨contracts.head!, 4096⟩
+    let setup : Setup := ⟨contracts.head!, 4096, 0⟩
     let cuts := search setup parsed.program entry
     IO.println s!"  {symbol}: {parsed.program.size} instructions, {check setup parsed.program entry cuts}"
     line := line ++ emit symbol parsed.program entry symbol cuts 1 true
   IO.FS.writeFile s!"{outDir}/K_line.lean" line
   let inv ← load asmDir "bignum_montinv_p384"
   let invEntry ← entryOf inv "bignum_montinv_p384"
-  let invSetup : Setup := ⟨bignum_montinv_p384.head!, 4096⟩
+  let invSetup : Setup := ⟨bignum_montinv_p384.head!, 4096, 0⟩
   let loopCuts := search invSetup inv.program invEntry
   IO.println s!"  bignum_montinv_p384: {inv.program.size} instructions, {loopCuts.length} loop cut(s), {check invSetup inv.program invEntry loopCuts}"
   IO.FS.writeFile s!"{outDir}/K_inv_loop.lean"
     (header ++ emit "inv" inv.program invEntry "bignum_montinv_p384" loopCuts 1 false)
   IO.FS.writeFile s!"{outDir}/K_inv_search.lean"
     (header ++ s!"namespace inv\ndef prog : Program := {reprStr inv.program}\n" ++
-      "def setup : Setup := ⟨bignum_montinv_p384.head!, 4096⟩\n" ++
+      "def setup : Setup := ⟨bignum_montinv_p384.head!, 4096, 0⟩\n" ++
       s!"set_option profiler true in\ntheorem searched : check setup prog {invEntry} (search setup prog {invEntry}) = true := by decide +kernel\nend inv\n")
   IO.println "montinv dense certificates:"
   for stride in [8, 16, 32, 64, 128] do
@@ -127,13 +331,13 @@ def main (args : List String) : IO UInt32 := do
   for (label, c) in [("add exact", addVariant .write 48 48 48), ("add z 40", addVariant .write 40 48 48),
       ("add x 47", addVariant .write 48 47 48), ("add y 32", addVariant .write 48 48 32),
       ("add z read-only", addVariant .read 48 48 48)] do
-    let setup : Setup := ⟨c, 4096⟩
+    let setup : Setup := ⟨c, 4096, 0⟩
     IO.println s!"  {label}: {check setup add.program addEntry (search setup add.program addEntry)}"
   for (label, c, reserve) in [("montinv exact", montinvVariant .write 48 48, 4096),
       ("montinv z 40", montinvVariant .write 40 48, 4096), ("montinv x 40", montinvVariant .write 48 40, 4096),
       ("montinv z read-only", montinvVariant .read 48 48, 4096),
       ("montinv reserve 256", montinvVariant .write 48 48, 256),
       ("montinv reserve 304", montinvVariant .write 48 48, 304)] do
-    let setup : Setup := ⟨c, reserve⟩
+    let setup : Setup := ⟨c, reserve, 0⟩
     IO.println s!"  {label}: {check setup inv.program invEntry (search setup inv.program invEntry)}"
   return 0

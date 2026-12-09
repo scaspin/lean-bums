@@ -2,24 +2,29 @@
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$here/.."
-if [ $# -lt 1 ]; then
-  echo "usage: bench/run.sh ASM_DIR [OUT_DIR] [MEM_GB] [TIMEOUT_S]" >&2
+if [ $# -lt 2 ]; then
+  echo "usage: bench/run.sh p384|p256|bn|sha1|beeu ASM_DIR [OUT_DIR] [MEM_GB] [TIMEOUT_S] [STRIDE]" >&2
   exit 2
 fi
-asm_dir="$1"
-out_dir="${2:-$here/out}"
-mem_gb="${3:-12}"
-timeout_s="${4:-1200}"
+suite="$1"
+asm_dir="$2"
+out_dir="${3:-$here/out/$suite}"
+mem_gb="${4:-12}"
+timeout_s="${5:-1200}"
+stride="${6:-32}"
 mem_kb=$((mem_gb * 1048576))
 cd "$root"
 lake build clams-bench-gen ClamsCert ClamsExamples > /dev/null
-lake exe clams-bench-gen "$asm_dir" "$out_dir"
 lean_bin="$(lake env which lean)"
-for name in K_line K_inv_128 K_inv_64 K_inv_32 K_inv_16 K_inv_8 K_inv_loop K_inv_search; do
-  file="$out_dir/$name.lean"
+mkdir -p "$out_dir"
+out_dir="$(cd "$out_dir" && pwd)"
+
+guarded() {
+  name="$1"
+  file="$2"
   log="$out_dir/$name.out"
   start=$(date +%s)
-  lake env /usr/bin/time -l "$lean_bin" "$file" > "$log" 2>&1 &
+  LEAN_PATH="$(lake env printenv LEAN_PATH):$out_dir" /usr/bin/time -l "$lean_bin" "$file" > "$log" 2>&1 &
   wrapper=$!
   sleep 2
   pid=$(pgrep -f "$lean_bin $file" | tail -1 || true)
@@ -36,4 +41,23 @@ for name in K_line K_inv_128 K_inv_64 K_inv_32 K_inv_16 K_inv_8 K_inv_loop K_inv
   errors=$(grep -c 'error' "$log" || true)
   axioms=$(grep -o "depends on axioms: \[.*\]" "$log" | head -1 || true)
   echo "$name: $status, wall $((end - start)) s, peak ${peak:-?} GB, errors ${errors}, ${axioms}"
-done
+}
+
+case "$suite" in
+  p384)
+    lake exe clams-bench-gen "$asm_dir" "$out_dir"
+    for name in K_line K_inv_128 K_inv_64 K_inv_32 K_inv_16 K_inv_8 K_inv_loop K_inv_search; do
+      guarded "$name" "$out_dir/$name.lean"
+    done
+    ;;
+  p256|bn|sha1|beeu)
+    case "$suite" in p256) tag=P256 ;; bn) tag=Bn ;; sha1) tag=Sha1 ;; beeu) tag=Beeu ;; esac
+    lake exe clams-bench-gen "$suite" "$asm_dir" "$out_dir" "$stride" || true
+    LEAN_PATH="$(lake env printenv LEAN_PATH)" "$lean_bin" -o "$out_dir/${tag}_prog.olean" "$out_dir/${tag}_prog.lean"
+    for file in "$out_dir/${tag}"_*.lean; do
+      [ "$file" = "$out_dir/${tag}_prog.lean" ] && continue
+      guarded "$(basename "$file" .lean)" "$file"
+    done
+    ;;
+  *) echo "unknown suite $suite" >&2; exit 2 ;;
+esac

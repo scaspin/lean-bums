@@ -132,7 +132,7 @@ def cond (text : String) : P Cond :=
   | none => throw s!"not a condition: {text}"
 
 def parseShift (text : String) : P (ShiftType × Nat) := do
-  let words := (text.splitOn " ").filter (· ≠ "")
+  let words := ((text.replace "#" " #").splitOn " ").filter (· ≠ "")
   match words with
   | [kind, amount] =>
     let amount ← immediate amount
@@ -337,6 +337,22 @@ where
       let rd ← gpr rd
       pure (.mulAdd (m == "msub") rd.width rd.index (← gpr rn).index (← gpr rm).index
         (← gpr ra).index)
+    | "rev", [rd, rn] =>
+      let rd ← gpr rd
+      pure (.reverseBytes (rd.width.bits / 8) rd.width rd.index (← gpr rn).index)
+    | "rev16", [rd, rn] =>
+      let rd ← gpr rd
+      pure (.reverseBytes 2 rd.width rd.index (← gpr rn).index)
+    | "rev32", [rd, rn] =>
+      let rd ← gpr rd
+      if rd.width = .w32 then throw "rev32 needs an x register"
+      pure (.reverseBytes 4 rd.width rd.index (← gpr rn).index)
+    | "rbit", [rd, rn] =>
+      let rd ← gpr rd
+      pure (.reverseBits rd.width rd.index (← gpr rn).index)
+    | "clz", [rd, rn] =>
+      let rd ← gpr rd
+      pure (.countLeadingZeros rd.width rd.index (← gpr rn).index)
     | "umulh", [rd, rn, rm] => pure (.mulHigh false (← gpr rd).index (← gpr rn).index (← gpr rm).index)
     | "smulh", [rd, rn, rm] => pure (.mulHigh true (← gpr rd).index (← gpr rn).index (← gpr rm).index)
     | "lsl", [rd, rn, amount] | "lsr", [rd, rn, amount] | "asr", [rd, rn, amount]
@@ -414,6 +430,9 @@ structure Parsed where
   program : Program
   lines : Array Nat
   labels : List (String × Nat)
+  dataLabels : List (String × Nat)
+  data : Array UInt8
+  unsupported : List (Nat × String)
 
 def mnemonicAndOperands (text : String) : String × List String :=
   match text.splitOn " " |>.filter (· ≠ "") with
@@ -426,28 +445,116 @@ def mnemonicAndOperands (text : String) : String × List String :=
       | [] => (m, String.intercalate " " rest)
     (m.toLower, splitOperands rest)
 
+def mentions (text part : String) : Bool := (text.splitOn part).length > 1
+
+def isDataSection (directive : String) : Option Bool :=
+  let d := directive.trimAscii.toString
+  if d == ".text" then some false
+  else if d.startsWith ".section" then some (!(mentions d "__text" || mentions d ".text"))
+  else if d == ".const" || d == ".rodata" || d == ".data" then some true
+  else none
+
+def littleEndian (value : Int) (bytes : Nat) : List UInt8 :=
+  let v := (value % (2 ^ (8 * bytes) : Int)).toNat
+  (List.range bytes).map fun k => (v / 2 ^ (8 * k) % 256).toUInt8
+
+def dataBytes (directive : String) (offset : Nat) : P (Option (List UInt8)) := do
+  let words := directive.trimAscii.toString
+  let (name, rest) := match words.splitOn " " with
+    | first :: more => (first, String.intercalate " " more)
+    | [] => ("", "")
+  let width := match name with
+    | ".quad" | ".xword" | ".dword" => some 8
+    | ".long" | ".word" | ".int" => some 4
+    | ".short" | ".hword" => some 2
+    | ".byte" => some 1
+    | _ => none
+  match width with
+  | some w =>
+    let values ← (splitOperands rest).mapM immediate
+    pure (some (values.flatMap (littleEndian · w)))
+  | none =>
+    if name == ".align" || name == ".p2align" then
+      let k := (← immediate rest).toNat
+      let step := 2 ^ k
+      pure (some (List.replicate ((step - offset % step) % step) 0))
+    else if name == ".balign" then
+      let step := (← immediate rest).toNat
+      pure (some (List.replicate ((step - offset % step) % step) 0))
+    else pure none
+
+def splitReference (text : String) (marker : String) : Option (String × String) :=
+  match text.trimAscii.toString.splitOn marker with
+  | [label, addend] => some (label.trimAscii.toString, addend.trimAscii.toString)
+  | _ => none
+
+def dataReference (dataLabels : String → Option Nat) (text : String) (page : Bool) :
+    Option (P Int) :=
+  let t := text.trimAscii.toString
+  let parts :=
+    if page then splitReference t "@PAGE" |>.filter (fun p => !p.2.startsWith "OFF")
+    else (splitReference t "@PAGEOFF").orElse fun _ =>
+      if t.startsWith ":lo12:" then some ((t.drop 6).toString, "") else none
+  let parts := parts.orElse fun _ =>
+    if page && !t.startsWith "#" && !(t.toList.head?.map Char.isDigit |>.getD false)
+    then some (t, "") else none
+  parts.bind fun (label, addend) =>
+    (dataLabels label).map fun base => do
+      let extra ← if addend.isEmpty then pure 0 else immediate ("0" ++ addend)
+      pure (base + extra)
+
 def parse (source : String) : P Parsed := do
   let stmts := statements source
   let mut labels : List (String × Nat) := []
+  let mut dataLabels : List (String × Nat) := []
+  let mut data : Array UInt8 := #[]
   let mut bodies : Array Line := #[]
+  let mut inData := false
   for s in stmts do
     let mut text := s.text
     repeat
       match labelOf text with
       | some (name, rest) =>
-        labels := labels ++ [(name, bodies.size)]
+        if inData then dataLabels := dataLabels ++ [(name, data.size)]
+        else labels := labels ++ [(name, bodies.size)]
         text := rest
       | none => break
-    if text.isEmpty || text.startsWith "." then continue
+    if text.isEmpty then continue
+    if text.startsWith "." then
+      match isDataSection text with
+      | some flag => inData := flag
+      | none =>
+        if inData then
+          match ← dataBytes text data.size with
+          | some bytes => data := data ++ bytes.toArray
+          | none => pure ()
+      continue
+    if inData then continue
     bodies := bodies.push ⟨s.number, text⟩
   let lookup := fun (name : String) => (labels.find? (·.1 == name)).map (·.2)
+  let dataLookup := fun (name : String) => (dataLabels.find? (·.1 == name)).map (·.2)
   let mut program := #[]
+  let mut unsupported := []
   for b in bodies do
     let (m, ops) := mnemonicAndOperands b.text
-    match instruction lookup m ops with
+    let special : Option (P Instr) := match m, ops with
+      | "bl", [l] => some (match lookup l with
+        | some t => pure (.call t)
+        | none => throw s!"unknown call target {l}")
+      | "adrp", [rd, ref] => (dataReference dataLookup ref true).map fun off => do
+        pure (.adrp (← gpr rd).index (← off))
+      | "add", [rd, rn, ref] => (dataReference dataLookup ref false).map fun off => do
+        pure (.addPageOffset (← gprOrSp rd).index (← gprOrSp rn).index (← off))
+      | _, _ => none
+    let result := match special with
+      | some r => r
+      | none => instruction lookup m ops
+    match result with
     | .ok i => program := program.push i
-    | .error e => throw s!"line {b.number}: {e}: {b.text}"
-  return ⟨program, bodies.map (·.number), labels⟩
+    | .error e =>
+      program := program.push (.unknown b.text)
+      unsupported := unsupported ++ [(b.number, s!"{e}: {b.text}")]
+  return ⟨program, bodies.map (·.number), labels, dataLabels, data, unsupported⟩
 
 def Parsed.entry (p : Parsed) (symbol : String) : Option Nat :=
   ((p.labels.find? (·.1 == symbol)).orElse fun _ => p.labels.find? (·.1 == "_" ++ symbol)).map (·.2)

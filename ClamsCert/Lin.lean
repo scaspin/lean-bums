@@ -6,17 +6,32 @@ inductive Atom where
   | sym (name : String)
   | entryReg (index : Nat)
   | entrySp
+  | codeBase
+  | dataBase
+  | dataPage (offset : Int)
+  | var (index : Nat)
+  | quot (a : Atom) (divisor : Nat)
   deriving DecidableEq, Repr, Inhabited
 
 structure Env where
   θ : Clams.Valuation
   reg : Nat → Int
   sp : Int
+  code : BitVec 64
+  data : BitVec 64
+  vars : Nat → Int
+
+def pageBytes : Nat := 4096
 
 def Atom.eval (env : Env) : Atom → Int
   | .sym name => env.θ name
   | .entryReg k => env.reg k
   | .entrySp => env.sp
+  | .codeBase => env.code.toNat
+  | .dataBase => env.data.toNat
+  | .dataPage o => ((env.data + BitVec.ofInt 64 o).toNat / pageBytes * pageBytes : Nat)
+  | .var j => env.vars j
+  | .quot a d => a.eval env / (d : Int)
 
 structure Lin where
   const : Int
@@ -111,6 +126,12 @@ theorem Lin.eval_ofConst (env : Env) (c : Int) : (Lin.ofConst c).eval env = c :=
 
 theorem Lin.eval_atom (env : Env) (a : Atom) : (Lin.atom a).eval env = a.eval env := by
   simp [Lin.atom, Lin.eval, sumTerms]
+
+def Lin.atomPlus (a : Atom) (c : Int) : Lin := ⟨c, [(a, 1)]⟩
+
+theorem Lin.eval_atomPlus (env : Env) (a : Atom) (c : Int) :
+    (Lin.atomPlus a c).eval env = a.eval env + c := by
+  simp [Lin.atomPlus, Lin.eval, sumTerms]; omega
 
 theorem sumTerms_nonzero (env : Env) :
     ∀ ts : List (Atom × Int), sumTerms env (ts.filter fun (p : Atom × Int) => p.2 != 0) =

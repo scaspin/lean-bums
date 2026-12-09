@@ -65,6 +65,9 @@ inductive Instr where
   | condCmp (negated : Bool) (w : Width) (rn : Nat) (operand : Operand) (nzcv : Nat) (cond : Cond)
   | mulAdd (subtract : Bool) (w : Width) (rd rn rm ra : Nat)
   | mulHigh (signed : Bool) (rd rn rm : Nat)
+  | reverseBytes (container : Nat) (w : Width) (rd rn : Nat)
+  | reverseBits (w : Width) (rd rn : Nat)
+  | countLeadingZeros (w : Width) (rd rn : Nat)
   | shiftVar (shift : ShiftType) (w : Width) (rd rn rm : Nat)
   | extr (w : Width) (rd rn rm : Nat) (lsb : Nat)
   | bitfield (signed : Bool) (w : Width) (rd rn : Nat) (lsb width : Nat)
@@ -76,8 +79,12 @@ inductive Instr where
   | branchCond (cond : Cond) (target : Nat)
   | compareBranch (nonzero : Bool) (w : Width) (rt : Nat) (target : Nat)
   | testBranch (nonzero : Bool) (rt : Nat) (bit : Nat) (target : Nat)
+  | call (target : Nat)
+  | adrp (rd : Nat) (dataOffset : Int)
+  | addPageOffset (rd rn : Nat) (dataOffset : Int)
   | ret
   | nop
+  | unknown (text : String)
   deriving DecidableEq, Repr, Inhabited
 
 abbrev Program := Array Instr

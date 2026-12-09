@@ -21,14 +21,17 @@ def parseHex (text : String) : Option (List UInt8) :=
 
 def main (args : List String) : IO UInt32 := do
   match args with
-  | file :: symbol :: buffers =>
+  | file :: symbol :: inputs =>
+    let buffers := inputs.filter (!·.startsWith "#")
+    let scalars := (inputs.filter (·.startsWith "#")).map fun t => (t.drop 1).toString.toNat!
     let source ← IO.FS.readFile file
     match Parse.parse source with
     | .error e => IO.eprintln e; return 2
     | .ok parsed =>
+      for (line, problem) in parsed.unsupported do IO.eprintln s!"unsupported line {line}: {problem}"
       let some entry := parsed.entry symbol | IO.eprintln s!"no symbol {symbol}"; return 2
       let some bufs := buffers.mapM parseHex | IO.eprintln "bad hex"; return 2
-      let s := initialState entry bufs []
+      let s := initialState entry parsed.data bufs scalars
       match runToReturn parsed.program 1000000 s with
       | none => IO.eprintln "did not return"; return 1
       | some final =>
@@ -36,4 +39,4 @@ def main (args : List String) : IO UInt32 := do
           IO.println (String.join ((readBuffer final k bufs[k]!.length).map hexByte))
         IO.println s!"x0=0x{(final.x 0).toHex}"
         return 0
-  | _ => IO.eprintln "usage: clams-arm-run FILE SYMBOL HEX..."; return 2
+  | _ => IO.eprintln "usage: clams-arm-run FILE SYMBOL HEX... #SCALAR..."; return 2
