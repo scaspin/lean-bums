@@ -2,7 +2,7 @@
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 if [ $# -lt 2 ]; then
-  echo "usage: difftest/difftest.sh p384|p256|b ASM_DIR [SEEDS]" >&2
+  echo "usage: difftest/difftest.sh p384|p256|b|v ASM_DIR [SEEDS]" >&2
   exit 2
 fi
 suite="$1"
@@ -12,6 +12,7 @@ case "$suite" in
   p384) define="" ;;
   p256) define="-DSUITE_P256" ;;
   b) define="-DSUITE_B" ;;
+  v) define="-DSUITE_V" ;;
   *) echo "unknown suite $suite" >&2; exit 2 ;;
 esac
 work="$(mktemp -d)"

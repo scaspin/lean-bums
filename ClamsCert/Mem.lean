@@ -16,6 +16,18 @@ theorem Cg.symm {x y : Int} (h : Cg x y) : Cg y x := Eq.symm h
 
 theorem Cg.trans {x y z : Int} (h₁ : Cg x y) (h₂ : Cg y z) : Cg x z := Eq.trans h₁ h₂
 
+theorem Cg.mul_const {a b : Int} (h : Cg a b) (c : Int) : Cg (a * c) (b * c) := by
+  unfold Cg at *
+  rw [Int.mul_emod, h, ← Int.mul_emod]
+
+theorem toNat_shiftLeft (x : BitVec 64) (n : Nat) :
+    Cg ((x <<< n).toNat) (x.toNat * 2 ^ n) := by
+  unfold Cg W
+  rw [BitVec.toNat_shiftLeft, Nat.shiftLeft_eq]
+  have hp : ((x.toNat * 2 ^ n : Nat) : Int) = (x.toNat : Int) * 2 ^ n := by norm_cast
+  rw [Int.natCast_emod, hp]
+  exact Int.emod_emod_of_dvd _ (by simp)
+
 theorem Cg.add {a b c d : Int} (h₁ : Cg a b) (h₂ : Cg c d) : Cg (a + c) (b + d) := by
   unfold Cg at *
   rw [Int.add_emod, h₁, h₂, ← Int.add_emod]

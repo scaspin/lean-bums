@@ -30,6 +30,9 @@ struct function {
     X(ecp_nistz256_point_double, "p256-armv8-asm", 2, 96, 96, 0, 0, 0, 0) \
     X(ecp_nistz256_point_add, "p256-armv8-asm", 3, 96, 96, 96, 0, 0, 0) \
     X(ecp_nistz256_point_add_affine, "p256-armv8-asm", 3, 96, 96, 64, 0, 0, 0)
+#elif defined(SUITE_V)
+#define FUNCTIONS(X) \
+    X(vec_memory_shapes, "vecmem", 2, 512, 512, 0, 0, 0, 0)
 #elif defined(SUITE_B)
 #define FUNCTIONS(X) \
     X(bn_add_words, "bn-armv8", 3, 256, 256, 256, 1, 32, 1) \

@@ -3,6 +3,10 @@ import ClamsArm.Parse
 
 namespace ClamsArm
 
+def State.materializeV (s : State) : State :=
+  let table := (Array.range 32).map s.v
+  { s with v := fun k => table.getD k 0 }
+
 def runToReturn (p : Program) : Nat → State → Option State
   | 0, _ => none
   | fuel + 1, s =>
@@ -13,14 +17,14 @@ def runToReturn (p : Program) : Nat → State → Option State
       | some k =>
         if k < p.size then
           match exec .ret s with
-          | some (s', _) => runToReturn p fuel s'
+          | some (s', _) => runToReturn p fuel s'.materializeV
           | none => none
         else some s
       | none => some s
     | some i =>
       match exec i s with
       | none => none
-      | some (s', _) => runToReturn p fuel s'
+      | some (s', _) => runToReturn p fuel s'.materializeV
 
 def bufferBase (k : Nat) : BitVec 64 := BitVec.ofNat 64 ((k + 1) * 0x100000)
 
@@ -50,6 +54,7 @@ def initialState (entry : Nat) (data : Array UInt8) (buffers : List (List UInt8)
   sp := entryStack
   flags := ⟨false, false, false, false⟩
   mem := loadBuffers data buffers
+  v := fun _ => 0
   pc := entry
   codeBase := codeBaseAddress
   dataBase := dataBaseAddress

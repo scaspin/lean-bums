@@ -49,12 +49,12 @@ def pickPivot (base : AState) (deltas : List (Nat × Option Int)) : Option (Nat 
     | none => some q
     | some b => if score q > score b then some q else best) none
 
-def pivotRewrite (pivotValue fact : Lin) : Option Lin :=
+def pivotRewrite (pivotValue general fact : Lin) : Option Lin :=
   match pivotValue.norm.terms with
   | (a, c) :: _ =>
     let d := fact.norm.coeff a
     if d = 0 || c = 0 || d % c ≠ 0 then none
-    else some ((fact.sub (pivotValue.scale (d / c))).add ((Lin.atom (.var 0)).scale (d / c))).norm
+    else some ((fact.sub (pivotValue.scale (d / c))).add (general.scale (d / c))).norm
   | [] => none
 
 def generalizeAt (base later : AState) : Option Inv :=
@@ -63,16 +63,15 @@ def generalizeAt (base later : AState) : Option Inv :=
     let v := Lin.atom (.var 0)
     let regs := deltas.filterMap fun (k, d) =>
       match d, base.regs k with
-      | some d, some l =>
-        if d % step = 0 && !l.hasVar then some (k, (l.add ((v.sub start).scale (d / step))).norm)
-        else none
+      | some d, some l => if !l.hasVar then some (k, (l.add (v.scale d)).norm) else none
       | _, _ => none
-    let travelled := if step < 0 then start.sub v else v.sub start
-    let renamed := base.facts.filterMap (pivotRewrite start) ++
+    let general := (start.add (v.scale step)).norm
+    let renamed := base.facts.filterMap (pivotRewrite start general) ++
       match later.regs pivot with
-      | some now => later.facts.filterMap (pivotRewrite now)
+      | some now => later.facts.filterMap (pivotRewrite now general)
       | none => []
-    let facts := (base.facts.filter (!·.hasVar)) ++ travelled :: renamed
+    let floors := if step < 0 then [general, general.addConst (-1), general.addConst step] else []
+    let facts := (base.facts.filter (!·.hasVar)) ++ v :: floors ++ renamed
     ⟨regs, if deltaOf base.sp later.sp = some 0 then base.sp else none,
       base.slots.filter fun q => !q.2.hasVar && later.slots.contains q, [pivot], facts⟩
 
@@ -81,7 +80,7 @@ def Inv.dropVars (inv : Inv) : Inv :=
     inv.slots.filter (!·.2.hasVar), [], inv.facts.filter (!·.hasVar)⟩
 
 def refineWith (inv : Inv) (σ : AState) : Inv :=
-  match instOf σ inv.pivots with
+  match instOf σ inv with
   | none => joinInv inv.dropVars σ.toInv
   | some inst =>
     { inv with
@@ -105,11 +104,11 @@ def AState.hasVar (σ : AState) : Bool :=
   (List.range 31).any (fun k => (σ.regs k).any Lin.hasVar) || σ.sp.any Lin.hasVar ||
     σ.slots.any (·.2.hasVar) || σ.facts.any Lin.hasVar
 
-def AState.varRegister (σ : AState) : Option (Nat × Int × Lin) :=
+def AState.varRegister (σ : AState) (unitOnly : Bool) : Option (Nat × Int × Lin) :=
   (List.range 31).findSome? fun k =>
     (σ.regs k).bind fun l =>
       let c := l.norm.coeff (.var 0)
-      if (c = 1 || c = -1) && l.onlyVarZero then
+      if (if unitOnly then c = 1 || c = -1 else c ≠ 0) && l.onlyVarZero then
         some (k, c, (l.sub ((Lin.atom (.var 0)).scale c)).norm)
       else none
 
@@ -118,20 +117,17 @@ def Lin.rebase (l : Lin) (sign : Int) (rest : Lin) : Lin :=
   let c := l.norm.coeff (.var 0)
   ((l.sub (v.scale c)).add ((v.sub rest).scale (c * sign))).norm
 
-def AState.toInvRebased (σ : AState) : Option Inv :=
-  (σ.varRegister).map fun (r, sign, rest) =>
-    let inv := σ.toInv
-    ⟨inv.regs.map fun (k, l) => (k, l.rebase sign rest), inv.sp.map (·.rebase sign rest),
-      inv.slots.map fun (o, l) => (o, l.rebase sign rest), [r], inv.facts.map (·.rebase sign rest)⟩
+def AState.toInvRebased (σ : AState) (unitOnly : Bool) : Option Inv :=
+  (σ.varRegister unitOnly).map fun (r, _, _) => { σ.toInv with pivots := [r] }
 
-def AState.toInvBest (σ : AState) : Inv :=
-  if σ.hasVar then (σ.toInvRebased).getD σ.toInv.dropVars else σ.toInv
+def AState.toInvBest (σ : AState) (isHead : Bool) : Inv :=
+  if σ.hasVar then (σ.toInvRebased isHead).getD σ.toInv.dropVars else σ.toInv
 
-def widen (inv : Inv) (σ : AState) : Inv :=
+def widen (isHead : Bool) (inv : Inv) (σ : AState) : Inv :=
   if subsumes σ inv then inv
   else if inv.pivots.isEmpty then
     if σ.hasVar then
-      match σ.toInvRebased with
+      match σ.toInvRebased isHead with
       | some g => refineWith g inv.toState
       | none => joinInv inv.dropVars σ.toInv.dropVars
     else
@@ -174,12 +170,14 @@ def searchRound (setup : Setup) (p : Program) (entry : Nat) (heads : List Nat)
   let fuel := p.size + 1
   let found := arrivals setup p heads fuel false (initial setup.contract) entry ++
     cuts.flatMap fun q => arrivals setup p heads fuel true q.2.toState q.1
+  let loopHeads := backEdgeTargets p
   heads.filterMap fun head =>
     let here := (found.filter (·.1 = head)).map (·.2)
+    let isHead := loopHeads.contains head
     match (cuts.find? (·.1 = head)).map (·.2), here with
     | none, [] => none
-    | none, first :: rest => some (head, rest.foldl widen first.toInvBest)
-    | some old, _ => some (head, here.foldl widen old)
+    | none, first :: rest => some (head, rest.foldl (widen isHead) (first.toInvBest isHead))
+    | some old, _ => some (head, here.foldl (widen isHead) old)
 
 def searchFrom (setup : Setup) (p : Program) (entry : Nat) (heads : List Nat) :
     Nat → List (Nat × Inv) → List (Nat × Inv)

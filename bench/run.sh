@@ -3,7 +3,7 @@ set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$here/.."
 if [ $# -lt 2 ]; then
-  echo "usage: bench/run.sh p384|p256|bn|sha1|beeu ASM_DIR [OUT_DIR] [MEM_GB] [TIMEOUT_S] [STRIDE]" >&2
+  echo "usage: bench/run.sh p384|p256|bn|sha1|beeu|ghash|ghashneon|sha256hw|mlkemreduce|mlkemntt|mldsantt|aes ASM_DIR [OUT_DIR] [MEM_GB] [TIMEOUT_S] [STRIDE]" >&2
   exit 2
 fi
 suite="$1"
@@ -50,8 +50,12 @@ case "$suite" in
       guarded "$name" "$out_dir/$name.lean"
     done
     ;;
-  p256|bn|sha1|beeu)
-    case "$suite" in p256) tag=P256 ;; bn) tag=Bn ;; sha1) tag=Sha1 ;; beeu) tag=Beeu ;; esac
+  p256|bn|sha1|beeu|ghash|ghashneon|sha256hw|mlkemreduce|mlkemntt|mldsantt|aes)
+    case "$suite" in
+      p256) tag=P256 ;; bn) tag=Bn ;; sha1) tag=Sha1 ;; beeu) tag=Beeu ;;
+      ghash) tag=Ghash ;; ghashneon) tag=GhashNeon ;; sha256hw) tag=Sha256Hw ;; mlkemreduce) tag=MlkemReduce ;;
+      mlkemntt) tag=MlkemNtt ;; mldsantt) tag=MldsaNtt ;; aes) tag=Aes ;;
+    esac
     lake exe clams-bench-gen "$suite" "$asm_dir" "$out_dir" "$stride" || true
     LEAN_PATH="$(lake env printenv LEAN_PATH)" "$lean_bin" -o "$out_dir/${tag}_prog.olean" "$out_dir/${tag}_prog.lean"
     for file in "$out_dir/${tag}"_*.lean; do

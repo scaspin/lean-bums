@@ -18,6 +18,7 @@ structure State where
   sp : BitVec 64
   flags : Flags
   mem : BitVec 64 → BitVec 8
+  v : Nat → BitVec 128
   pc : Nat
   codeBase : BitVec 64
   dataBase : BitVec 64
@@ -134,6 +135,49 @@ def writebackOverlaps (a : Address) (rt : Nat) : Bool :=
   a.index != .offset && a.base == rt && rt != 31
 
 def State.next (s : State) : State := { s with pc := s.pc + 1 }
+
+structure Chunk where
+  register : Nat
+  offset : Nat
+  shift : Nat
+  width : Nat
+
+def vecChunks (regs : List Nat) (bytes : Nat) : List Chunk :=
+  (regs.zipIdx.map fun (r, i) =>
+    if bytes = 16 then [⟨r, 16 * i, 0, 8⟩, ⟨r, 16 * i + 8, 64, 8⟩]
+    else [⟨r, bytes * i, 0, bytes⟩]).flatten
+
+def vecBytesOk (bytes : Nat) : Bool := bytes = 1 || bytes = 2 || bytes = 4 || bytes = 8 || bytes = 16
+
+def readVec (mem : BitVec 64 → BitVec 8) (address : BitVec 64) (bytes : Nat) : BitVec 128 :=
+  if bytes = 16 then
+    ((readBytes mem (address + 8) 8).setWidth 128 <<< 64) ||| (readBytes mem address 8).setWidth 128
+  else (readBytes mem address bytes).setWidth 128
+
+def loadVecs (v : Nat → BitVec 128) (mem : BitVec 64 → BitVec 8) (address : BitVec 64)
+    (bytes : Nat) : List (Nat × Nat) → Nat → BitVec 128
+  | [], k => v k
+  | (r, i) :: rest, k =>
+    if k = r then readVec mem (address + BitVec.ofNat 64 (bytes * i)) bytes
+    else loadVecs v mem address bytes rest k
+
+def storeChunks (v : Nat → BitVec 128) (address : BitVec 64) :
+    List Chunk → (BitVec 64 → BitVec 8) → (BitVec 64 → BitVec 8)
+  | [], mem => mem
+  | c :: rest, mem =>
+    storeChunks v address rest
+      (writeBytes mem (address + BitVec.ofNat 64 c.offset) ((v c.register >>> c.shift).setWidth 64)
+        c.width)
+
+def chunkAccesses (kind : Clams.AccessKind) (address : BitVec 64) (sp : Int) (cs : List Chunk) :
+    List Clams.Contract.Access :=
+  cs.map fun c => access kind (address + BitVec.ofNat 64 c.offset) c.width sp
+
+inductive Havocs : Instr → State → State → Prop
+  | compute {s : State} (text : String) (v : Nat → BitVec 128) :
+      Havocs (.vecCompute text) s { s with v, pc := s.pc + 1 }
+  | toGpr {s : State} (rd : Nat) (text : String) (x : BitVec 64) :
+      Havocs (.vecToGpr rd text) s (s.writeX rd x).next
 
 def pageSize : Nat := 4096
 
@@ -290,6 +334,18 @@ def exec (i : Instr) (s : State) : Option (State × List Clams.Contract.Access) 
     some ({ after with mem }.next,
       [access .write e.address w.bytes (accessSp s after),
        access .write (e.address + BitVec.ofNat 64 w.bytes) w.bytes (accessSp s after)])
+  | .vecLoad regs bytes a =>
+    if !vecBytesOk bytes || regs.isEmpty then none else
+    let e := s.effective a
+    let after := s.applyWriteback a e
+    some ({ after with v := loadVecs s.v s.mem e.address bytes regs.zipIdx }.next,
+      chunkAccesses .read e.address (accessSp s after) (vecChunks regs bytes))
+  | .vecStore regs bytes a =>
+    if !vecBytesOk bytes || regs.isEmpty then none else
+    let e := s.effective a
+    let after := s.applyWriteback a e
+    some ({ after with mem := storeChunks s.v e.address (vecChunks regs bytes) s.mem }.next,
+      chunkAccesses .write e.address (accessSp s after) (vecChunks regs bytes))
   | .branch target => some ({ s with pc := target }, [])
   | .branchCond cond target =>
     some ({ s with pc := if conditionHolds s.flags cond then target else s.pc + 1 }, [])
@@ -311,6 +367,6 @@ def exec (i : Instr) (s : State) : Option (State × List Clams.Contract.Access) 
     | some target => some ({ s with pc := target }, [])
     | none => none
   | .nop => some (s.next, [])
-  | .unknown _ => none
+  | .unknown _ | .vecCompute _ | .vecToGpr _ _ => none
 
 end ClamsArm

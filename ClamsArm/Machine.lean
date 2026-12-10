@@ -23,6 +23,8 @@ inductive Steps (p : Program) : State → List Contract.Access → State → Pro
   | step {s s' s'' : State} {i : Instr} {acc acc' : List Contract.Access} :
       p[s.pc]? = some i → exec i s = some (s', acc) → Steps p s' acc' s'' →
       Steps p s (acc ++ acc') s''
+  | havoc {s s' s'' : State} {i : Instr} {acc : List Contract.Access} :
+      p[s.pc]? = some i → Havocs i s s' → Steps p s' acc s'' → Steps p s acc s''
 
 def ReturnsOutside (p : Program) (s : State) : Prop :=
   ∀ k, codeIndex s.codeBase (s.x 30) = some k → p.size ≤ k

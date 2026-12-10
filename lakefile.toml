@@ -22,6 +22,10 @@ root = "ClamsArmRun"
 name = "clams-bench-gen"
 root = "ClamsBench"
 
+[[lean_exe]]
+name = "clams-sweep"
+root = "ClamsSweep"
+
 [[lean_lib]]
 name = "Trusted"
 srcDir = "vendor/anneal/trusted/lean"

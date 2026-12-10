@@ -112,8 +112,8 @@ def splitOperands (text : String) : List String :=
   let (parts, current, _) := text.toList.foldl (fun (acc : List String × List Char × Nat) c =>
     let (parts, current, depth) := acc
     if c == ',' && depth == 0 then (parts ++ [String.ofList current], [], depth)
-    else if c == '[' then (parts, current ++ [c], depth + 1)
-    else if c == ']' then (parts, current ++ [c], depth - 1)
+    else if c == '[' || c == '{' then (parts, current ++ [c], depth + 1)
+    else if c == ']' || c == '}' then (parts, current ++ [c], depth - 1)
     else (parts, current ++ [c], depth)) ([], [], 0)
   (parts ++ [String.ofList current]).map (·.trimAscii.toString) |>.filter (· ≠ "")
 
@@ -184,7 +184,9 @@ def address (parts : List String) : P Address := do
     unless inner.startsWith "[" && inner.endsWith "]" do throw s!"bad address {inner}"
     let body := splitOperands ((inner.drop 1).dropEnd 1).toString
     match body with
-    | [base] => pure ⟨(← gprOrSp base).index, .imm (← immediate post), .post⟩
+    | [base] =>
+      if isImmediate post then pure ⟨(← gprOrSp base).index, .imm (← immediate post), .post⟩
+      else pure ⟨(← gprOrSp base).index, .reg (← gpr post).index 0, .post⟩
     | _ => throw s!"bad post-indexed address {inner}"
   | _ => throw s!"bad address {parts}"
 
@@ -205,6 +207,116 @@ def storeShape (mnemonic : String) : Option Nat :=
   | "strh" | "sturh" => some 2
   | _ => none
 
+def vecScalarReg (text : String) : Option (Nat × Nat) :=
+  let t := text.trimAscii.toString.toLower
+  match t.toList with
+  | c :: digits =>
+    let bytes := match c with
+      | 'q' => some 16 | 'd' => some 8 | 's' => some 4 | 'h' => some 2 | 'b' => some 1
+      | _ => none
+    bytes.bind fun b => (String.ofList digits).toNat?.bind fun n =>
+      if n < 32 then some (n, b) else none
+  | [] => none
+
+def arrangedReg (text : String) : Option (Nat × Nat) :=
+  let t := text.trimAscii.toString.toLower
+  match t.splitOn "." with
+  | [name, arrangement] =>
+    match name.toList with
+    | 'v' :: digits =>
+      let bytes := match arrangement with
+        | "16b" | "8h" | "4s" | "2d" | "1q" => some 16
+        | "8b" | "4h" | "2s" | "1d" => some 8
+        | _ => none
+      bytes.bind fun b => (String.ofList digits).toNat?.bind fun n =>
+        if n < 32 then some (n, b) else none
+    | _ => none
+  | _ => none
+
+def vecList (text : String) : P (List Nat × Nat) := do
+  let t := text.trimAscii.toString
+  unless t.startsWith "{" && t.endsWith "}" do throw s!"bad register list {t}"
+  let body := ((t.drop 1).dropEnd 1).toString
+  let regs ← match body.splitOn "-" with
+    | [first, last] =>
+      match arrangedReg first, arrangedReg last with
+      | some (a, b), some (c, b') =>
+        if b != b' then throw s!"mixed arrangement {t}"
+        let count := (c + 32 - a) % 32 + 1
+        if count > 4 then throw s!"long list {t}"
+        pure ((List.range count).map (fun k => ((a + k) % 32, b)))
+      | _, _ => throw s!"bad register list {t}"
+    | _ =>
+      (body.splitOn ",").mapM fun part =>
+        match arrangedReg part with
+        | some r => pure r
+        | none => throw s!"bad register {part}"
+  match regs with
+  | [] => throw "empty register list"
+  | (_, bytes) :: _ =>
+    unless regs.all (·.2 == bytes) do throw s!"mixed arrangement {t}"
+    unless (regs.map (·.1)).zip ((regs.map (·.1)).drop 1) |>.all (fun (a, b) => b == (a + 1) % 32) do
+      throw s!"registers not consecutive {t}"
+    pure (regs.map (·.1), bytes)
+
+def isVecOperand (text : String) : Bool :=
+  let t := text.trimAscii.toString.toLower
+  t.startsWith "{" || (vecScalarReg t).isSome ||
+    (match t.toList with
+      | 'v' :: rest => (rest.head?.map Char.isDigit).getD false
+      | _ => false)
+
+def vecComputeMnemonics : List String :=
+  ["aese", "aesmc", "aesd", "aesimc", "eor", "eor3", "bcax", "rax1", "xar", "add", "addp", "addv",
+   "sub", "ext", "mov", "movi", "mvni", "ins", "dup", "pmull", "pmull2", "mul", "mla", "mls",
+   "sqrdmulh", "sqdmulh", "smull", "smull2", "umull", "umull2", "smlal", "smlal2", "smlsl",
+   "smlsl2", "umlal", "umlal2", "rev16", "rev32", "rev64", "ushr", "sshr", "srshr", "urshr",
+   "ushl", "sshl", "shl", "sli", "sri", "usra", "ssra", "shrn", "shrn2", "rshrn", "rshrn2",
+   "xtn", "xtn2", "ushll", "ushll2", "sshll", "sshll2", "uxtl", "uxtl2", "sxtl", "sxtl2",
+   "tbl", "tbx", "trn1", "trn2", "uzp1", "uzp2", "zip1", "zip2", "and", "orr", "orn", "bic",
+   "not", "mvn", "bit", "bif", "bsl", "abs", "neg", "cnt", "uaddlv", "umaxv", "uminv", "umin",
+   "umax", "smin", "smax", "cmeq", "cmge", "cmgt", "cmhi", "cmhs", "cmle", "cmlt", "cmtst",
+   "fmov", "sha1c", "sha1h", "sha1m", "sha1p", "sha1su0", "sha1su1", "sha256h", "sha256h2",
+   "sha256su0", "sha256su1", "sha512h", "sha512h2", "sha512su0", "sha512su1"]
+
+def vecToGprMnemonics : List String := ["umov", "smov", "mov", "fmov"]
+
+def vecMemory (mnemonic : String) : Option Bool :=
+  match mnemonic with
+  | "ldr" | "ldur" | "ldp" | "ld1" => some false
+  | "str" | "stur" | "stp" | "st1" => some true
+  | _ => none
+
+def vectorInstruction (mnemonic : String) (ops : List String) : P Instr := do
+  match vecMemory mnemonic, ops with
+  | some store, first :: rest =>
+    let (regs, bytes, rest) ← match mnemonic with
+      | "ld1" | "st1" =>
+        let (regs, bytes) ← vecList first
+        pure (regs, bytes, rest)
+      | "ldp" | "stp" =>
+        match vecScalarReg first, rest with
+        | some (a, b), second :: rest' =>
+          match vecScalarReg second with
+          | some (c, b') => if b == b' then pure ([a, c], b, rest') else throw "mixed pair"
+          | none => throw s!"bad pair {ops}"
+        | _, _ => throw s!"bad pair {ops}"
+      | _ =>
+        match vecScalarReg first with
+        | some (a, b) => pure ([a], b, rest)
+        | none => throw s!"bad vector register {first}"
+    let a ← address rest
+    pure (if store then .vecStore regs bytes a else .vecLoad regs bytes a)
+  | _, first :: _ =>
+    match parseReg first with
+    | some rd =>
+      if vecToGprMnemonics.contains mnemonic then pure (.vecToGpr rd.index s!"{mnemonic} {ops}")
+      else throw s!"unsupported vector-to-register {mnemonic}"
+    | none =>
+      if vecComputeMnemonics.contains mnemonic then pure (.vecCompute s!"{mnemonic} {ops}")
+      else throw s!"unsupported vector instruction {mnemonic}"
+  | _, [] => throw s!"bad vector instruction {mnemonic}"
+
 def branchCondition (mnemonic : String) : Option Cond :=
   if mnemonic.startsWith "b." then parseCond (mnemonic.drop 2).toString
   else if mnemonic.length == 3 && mnemonic.startsWith "b" && mnemonic != "bic" then
@@ -217,6 +329,7 @@ def instruction (labels : String → Option Nat) (mnemonic : String) (ops : List
     match labels name.trimAscii.toString with
     | some t => pure t
     | none => throw s!"unknown label {name}"
+  if ops.any isVecOperand then return ← vectorInstruction mnemonic ops
   match mnemonic, ops with
   | "nop", [] => pure .nop
   | "ret", [] => pure .ret

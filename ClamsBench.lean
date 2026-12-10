@@ -126,6 +126,34 @@ open ClamsContracts.«crypto-playground» in
 def beeuFunctions : List (String × List Contract) := [
   ("beeu_mod_inverse_vartime", «beeu_mod_inverse_vartime»)]
 
+open ClamsContracts.«crypto-playground» in
+def ghashFunctions : List (String × List Contract) := [
+  ("gcm_init_v8", «gcm_init_v8»), ("gcm_gmult_v8", «gcm_gmult_v8»)]
+
+open ClamsContracts.«crypto-playground» in
+def ghashNeonFunctions : List (String × List Contract) := [
+  ("gcm_init_neon", «gcm_init_neon»)]
+
+open ClamsContracts.«crypto-playground» in
+def sha256HwFunctions : List (String × List Contract) := [
+  ("sha256_block_data_order_hw", «sha256_block_data_order_hw»)]
+
+open ClamsContracts.«crypto-playground» in
+def mlkemReduceFunctions : List (String × List Contract) := [
+  ("mlkem_poly_reduce_asm", «mlkem_poly_reduce_asm»)]
+
+open ClamsContracts.«crypto-playground» in
+def mlkemNttFunctions : List (String × List Contract) := [("mlkem_ntt_asm", «mlkem_ntt_asm»)]
+
+open ClamsContracts.«crypto-playground» in
+def mldsaNttFunctions : List (String × List Contract) := [
+  ("mldsa_ntt_aarch64_asm", «mldsa_ntt_aarch64_asm»)]
+
+open ClamsContracts.«crypto-playground» in
+def aesFunctions : List (String × List Contract) := [
+  ("aes_hw_set_encrypt_key", «aes_hw_set_encrypt_key»), ("aes_hw_encrypt", «aes_hw_encrypt»),
+  ("aes_hw_decrypt", «aes_hw_decrypt»)]
+
 structure Suite where
   file : String
   tag : String
@@ -136,6 +164,13 @@ def suiteOf : String → Option Suite
   | "bn" => some ⟨"bn-armv8", "Bn", bnFunctions⟩
   | "sha1" => some ⟨"sha1-armv8", "Sha1", sha1Functions⟩
   | "beeu" => some ⟨"p256_beeu-armv8-asm", "Beeu", beeuFunctions⟩
+  | "ghash" => some ⟨"ghashv8-armx", "Ghash", ghashFunctions⟩
+  | "ghashneon" => some ⟨"ghash-neon-armv8", "GhashNeon", ghashNeonFunctions⟩
+  | "sha256hw" => some ⟨"sha256-armv8", "Sha256Hw", sha256HwFunctions⟩
+  | "mlkemntt" => some ⟨"ntt", "MlkemNtt", mlkemNttFunctions⟩
+  | "mldsantt" => some ⟨"ntt_aarch64_asm", "MldsaNtt", mldsaNttFunctions⟩
+  | "mlkemreduce" => some ⟨"poly_reduce_asm", "MlkemReduce", mlkemReduceFunctions⟩
+  | "aes" => some ⟨"aesv8-armx", "Aes", aesFunctions⟩
   | _ => none
 
 def smallestReserve (c : Contract) (dataSize : Nat) (p : Program) (entry stride : Nat) :
@@ -199,14 +234,22 @@ def bnControls (parsed : Parse.Parsed) (stride : Nat) : IO UInt32 := do
       IO.println s!"  {symbol} {label}: {verdict}"
   return wrong
 
-def sha1Variant (inputBytes : Term) (atLeastOneBlock : Bool) (context : Nat) : Contract :=
-  Contract.lower .aarch64 "sha1_block_data_order_nohw" do
+def blockHashVariant (symbol : String) (inputBytes : Term) (atLeastOneBlock : Bool) (context : Nat) :
+    Contract :=
+  Contract.lower .aarch64 symbol do
     addAbstractFrom 0 "context"
     addRegion .write "context" (.imm context)
     addAbstractFrom 1 "input"
     addRegion .read "input" inputBytes
     addAbstractExpressionFrom 2 (.bin .div (.sym "input_len") (.imm 64))
     if atLeastOneBlock then addInvariant ⟨.ge, (.sym "input_len"), (.imm 64)⟩
+
+def sha1Variant := blockHashVariant "sha1_block_data_order_nohw"
+
+def mlkemReduceVariant (bytes : Nat) : Contract :=
+  Contract.lower .aarch64 "mlkem_poly_reduce_asm" do
+    addAbstractFrom 0 "p"
+    addRegion .write "p" (.imm bytes)
 
 def beeuVariant (out a n : Nat) (hi : Int) : Contract :=
   Contract.lower .aarch64 "beeu_mod_inverse_vartime" do
@@ -217,6 +260,26 @@ def beeuVariant (out a n : Nat) (hi : Int) : Contract :=
     addRegion .read "a" (.imm a)
     addAbstractFrom 2 "n"
     addRegion .read "n" (.imm n)
+
+def aesBlockVariant (symbol : String) (input output keys : Nat) (withRounds : Bool) (hiRounds : Int)
+    (even : Bool) : Contract :=
+  Contract.lower .aarch64 symbol do
+    addAbstractFrom 0 "input_as_ptr"
+    addInvariant ⟨.ne, (.sym "input_as_ptr"), (.imm 0)⟩
+    addRegion .read "input_as_ptr" (.imm input)
+    addAbstractFrom 1 "output_as_mut_ptr"
+    addInvariant ⟨.ne, (.sym "output_as_mut_ptr"), (.imm 0)⟩
+    addRegion .write "output_as_mut_ptr" (.imm output)
+    addAbstractFrom 2 "keys_as_mut_ptr"
+    addInvariant ⟨.ne, (.sym "keys_as_mut_ptr"), (.imm 0)⟩
+    addRegion .read "keys_as_mut_ptr" (.imm keys)
+    if withRounds then
+      addAbstractToMemorySized "keys_as_mut_ptr" 240 (.sym "keys_field1") 4
+      addInvariant ⟨.ge, (.sym "keys_field1"), (.imm 0)⟩
+      addInvariant ⟨.lt, (.sym "keys_field1"), (.imm 4294967296)⟩
+      addInvariant ⟨.ge, (.sym "keys_field1"), (.imm 10)⟩
+      addInvariant ⟨.le, (.sym "keys_field1"), (.imm hiRounds)⟩
+      if even then addInvariant ⟨.eq, (.bin .mod (.sym "keys_field1") (.imm 2)), (.imm 0)⟩
 
 def runControls (parsed : Parse.Parsed) (stride : Nat) (symbol : String)
     (cases : List (String × Contract × Nat × Bool)) : IO UInt32 := do
@@ -239,6 +302,22 @@ def sha1Controls (parsed : Parse.Parsed) (stride : Nat) : IO UInt32 :=
     ("context 16", sha1Variant len true 16, 96, false),
     ("reserve 80", sha1Variant len true 20, 80, false)]
 
+def sha256HwControls (parsed : Parse.Parsed) (stride : Nat) : IO UInt32 :=
+  let len : Term := .sym "input_len"
+  let v := blockHashVariant "sha256_block_data_order_hw"
+  runControls parsed stride "sha256_block_data_order_hw" [
+    ("exact", v len true 32, 16, true),
+    ("input len-1", v (.bin .sub len (.imm 1)) true 32, 16, false),
+    ("no block minimum", v len false 32, 16, false),
+    ("context 31", v len true 31, 16, false),
+    ("reserve 0", v len true 32, 0, false)]
+
+def mlkemReduceControls (parsed : Parse.Parsed) (stride : Nat) : IO UInt32 :=
+  runControls parsed stride "mlkem_poly_reduce_asm" [
+    ("exact", mlkemReduceVariant 512, 0, true),
+    ("p 511", mlkemReduceVariant 511, 0, false),
+    ("p 496", mlkemReduceVariant 496, 0, false)]
+
 def beeuControls (parsed : Parse.Parsed) (stride : Nat) : IO UInt32 :=
   runControls parsed stride "beeu_mod_inverse_vartime" [
     ("exact", beeuVariant 32 32 32 1, 112, true),
@@ -247,6 +326,23 @@ def beeuControls (parsed : Parse.Parsed) (stride : Nat) : IO UInt32 :=
     ("n 24", beeuVariant 32 32 24 1, 112, false),
     ("returns 0 only", beeuVariant 32 32 32 0, 112, false),
     ("reserve 96", beeuVariant 32 32 32 1, 96, false)]
+
+def aesControls (parsed : Parse.Parsed) (stride : Nat) : IO UInt32 := do
+  let v := aesBlockVariant "aes_hw_encrypt"
+  let enc ← runControls parsed stride "aes_hw_encrypt" [
+    ("exact", v 16 16 244 true 14 true, 0, true),
+    ("input 15", v 15 16 244 true 14 true, 0, false),
+    ("output 15", v 16 15 244 true 14 true, 0, false),
+    ("keys 228", v 16 16 228 true 14 true, 0, false),
+    ("rounds up to 16", v 16 16 244 true 16 true, 0, false),
+    ("odd rounds allowed", v 16 16 244 true 14 false, 0, false),
+    ("rounds unknown", v 16 16 244 false 14 true, 0, false)]
+  let d := aesBlockVariant "aes_hw_decrypt"
+  let dec ← runControls parsed stride "aes_hw_decrypt" [
+    ("exact", d 16 16 244 true 14 true, 0, true),
+    ("keys 228", d 16 16 228 true 14 true, 0, false),
+    ("rounds up to 16", d 16 16 244 true 16 true, 0, false)]
+  return enc + dec
 
 def suiteMain (suite : Suite) (asmDir outDir : String) (stride : Nat) : IO UInt32 := do
   let parsed ← load asmDir suite.file
@@ -285,6 +381,12 @@ def suiteMain (suite : Suite) (asmDir outDir : String) (stride : Nat) : IO UInt3
     return (← sha1Controls parsed stride) + failures
   if suite.tag = "Beeu" then
     return (← beeuControls parsed stride) + failures
+  if suite.tag = "Sha256Hw" then
+    return (← sha256HwControls parsed stride) + failures
+  if suite.tag = "MlkemReduce" then
+    return (← mlkemReduceControls parsed stride) + failures
+  if suite.tag = "Aes" then
+    return (← aesControls parsed stride) + failures
   return if failures = 0 then 0 else 1
 
 def main (args : List String) : IO UInt32 := do
