@@ -1,5 +1,10 @@
 # clams-lean
 
+> **Under development.** This is a work-in-progress port of BUMS to Lean. Theorems, interfaces
+> and results change often. BUMS itself, and the playground crates whose `check_mem_safe`
+> annotations this project checks, live in
+> [scaspin/memory-safe-assembly](https://github.com/scaspin/memory-safe-assembly).
+
 A Lean 4 port of the CLAMS memory-safety contracts (the `check_mem_safe` annotations checked by
 BUMS) together with:
 
