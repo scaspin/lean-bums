@@ -359,11 +359,15 @@ def widen (limits : List Int) (isHead : Bool) (inv : Inv) (σ : AState) : Inv :=
   if subsumes σ inv then inv
   else if inv.pivots.isEmpty then
     if σ.hasVar then
-      match σ.toInvRebased isHead with
-      | some g => refineWith g inv.toState
-      | none => joinInv inv.dropVars σ.toInv.dropVars
-    else
+      let rebased := match σ.toInvRebased isHead with
+        | some g => refineWith g inv.toState
+        | none => joinInv inv.dropVars σ.toInv.dropVars
+      let keptRegs := fun (g : Inv) => (List.range 31).countP fun k => (g.toState.regs k).isSome
       match generalizeAt limits inv.toState σ with
+      | some g => if keptRegs g > keptRegs rebased then g else rebased
+      | none => rebased
+    else
+      match generalizeAt limits inv.toState σ <|> generalizeAt limits σ inv.toState with
       | some g => g
       | none => joinInv inv σ.toInv
   else
@@ -451,8 +455,6 @@ def jumps (a b : AState) : Bool :=
     | _, _ => false) ||
   a.slots.any fun (o, x) => b.slots.any fun (o', y) => o == o' && constantJump x y
 
-def dataDriven (states : List AState) : Bool :=
-  states.any fun a => states.any fun b => jumps a b
 
 def cutLimit : Nat := 8
 
@@ -474,13 +476,32 @@ def frameJump (a b : AState) : Bool :=
     | none => false
   | _, _ => false
 
+def Atom.isQuot : Atom → Bool
+  | .quot .. | .quotOff .. => true
+  | _ => false
+
+def AState.parityFacts (σ : AState) : List Lin :=
+  σ.facts.filter fun f => !f.hasVar && f.atoms.any Atom.isQuot
+
+def caseSplit (a b : AState) : Bool :=
+  a.parityFacts.any (fun f => entails b.facts ((f.scale (-1)).addConst (-1))) ||
+  b.parityFacts.any (fun f => entails a.facts ((f.scale (-1)).addConst (-1)))
+
+def dataDriven (states : List AState) : Bool :=
+  states.any fun a => states.any fun b => jumps a b && !caseSplit a b
+
+def absorbCase (limits : List Int) (invs : List Inv) (σ : AState) : List Inv :=
+  match invs.zipIdx.find? (fun (e, _) => !caseSplit e.toState σ) with
+  | some (e, j) => invs.set j (widen limits false e σ)
+  | none => invs ++ [σ.toInvBest false]
+
 def absorbAt (limits : List Int) (stable : AState → Inv → Bool) (invs : List (Option Nat × Inv))
     (arrival : Option Nat × AState) : List (Option Nat × Inv) :=
   let (origin, σ) := arrival
   if invs.any (fun e => subsumes σ e.2) then invs
   else
     let fresh := invs ++ [(none, σ.toInvBest false)]
-    let sameFrame := fun (e : Option Nat × Inv) => !frameJump e.2.toState σ
+    let sameFrame := fun (e : Option Nat × Inv) => !frameJump e.2.toState σ && !caseSplit e.2.toState σ
     let mine := invs.filter sameFrame
     let room := invs.length < dataCutLimit &&
       (mine.length < cutLimit || mine.all fun e => jumps e.2.toState σ)
@@ -510,7 +531,7 @@ def absorbAt (limits : List Int) (stable : AState → Inv → Bool) (invs : List
 def absorbData (limits : List Int) (invs : List Inv) (σ : AState) : Option (List Inv) :=
   if invs.any (subsumes σ ·) then some invs
   else
-    match invs.zipIdx.find? (fun (e, _) => !jumps e.toState σ) with
+    match invs.zipIdx.find? (fun (e, _) => !jumps e.toState σ && !caseSplit e.toState σ) with
     | some (e, j) => some (invs.set j (widen limits false e σ))
     | none => if invs.length < dataCutLimit then some (invs ++ [σ.toInvBest false]) else none
 
@@ -638,8 +659,8 @@ def searchRound (setup : Setup) (p : Program) (entry : Nat) (heads : List Nat)
     else
       match oldAt head, here head with
       | [], [] => []
-      | [], first :: rest => [(head, rest.foldl (widen limits false) (first.toInvBest false))]
-      | inv :: _, arrived => [(head, arrived.foldl (widen limits false) inv)], lossyHeads)
+      | [], first :: rest => (rest.foldl (absorbCase limits) [first.toInvBest false]).map (head, ·)
+      | olds, arrived => (arrived.foldl (absorbCase limits) olds).map (head, ·), lossyHeads)
 
 def searchFrom (setup : Setup) (p : Program) (entry : Nat) (heads : List Nat) :
     Nat → List (Nat × Inv) → List (Nat × Inv)

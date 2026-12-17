@@ -308,3 +308,19 @@ requires of every caller. The initial state carries it as the fact `16·⌊sp/16
 `ChaCha20_ctr32_neon` now gets through its tail and its 512-byte loop but fails in the scalar
 loop it re-enters. `bn_mul_mont`'s inner-loop candidates subsume the arrival but their own walk
 fails; that is the next thing to look at.
+
+**Per-case invariants (Step L).** A loop whose safety depends on a parity, such as vpaes's
+two-block loop that runs on `input_len ≡ 0` or `16 (mod 32)`, gets one invariant per case. The
+checker already combines them, because `walk` accepts an arrival when any cut at its pc subsumes
+it, and each cut is proved inductive by itself. Two states are in different cases when one has a
+fact over `⌊x/2^k⌋` atoms whose negation the other entails. The search never widens or
+generalizes across cases, and it ignores such pairs when deciding whether a head is data-driven.
+Two more changes were needed:
+- **`widen` keeps the better generalization.** When the arriving state carries a loop variable
+  left over from a callee's cut, `widen` also tries `generalizeAt` and keeps whichever result
+  holds more registers.
+- **`entails` retries with the loop variables eliminated last.** Fourier–Motzkin with integer
+  tightening depends on elimination order. Showing that the odd case's `x17 ≥ 1` means `x17 ≥ 32`
+  needs the quotient atoms tightened before `v` goes. The proof covers any order.
+
+`vpaes_cbc_encrypt` and `vpaes_ctr32_encrypt_blocks` verify.

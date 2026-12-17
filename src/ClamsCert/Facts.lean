@@ -76,7 +76,13 @@ def entailsByElimination (fs : List Lin) (g : Lin) : Bool :=
   let atoms' := (start.flatMap Lin.atoms).eraseDups
   let pinned := fun a => start.any fun f =>
     f.coeff a = 1 && start.any fun g => g.norm == (f.scale (-1)).norm
-  (eliminate (atoms'.filter pinned ++ atoms'.filter (!pinned ·)) start).any contradicts
+  let isVar := fun (a : Atom) => match a with
+    | .var _ => true
+    | _ => false
+  let order := atoms'.filter pinned ++ atoms'.filter (!pinned ·)
+  let varsLast := order.filter (!isVar ·) ++ order.filter isVar
+  (eliminate order start).any contradicts ||
+    (varsLast != order && (eliminate varsLast start).any contradicts)
 
 def Atom.withBases : Atom → List Atom
   | .quot a d => .quot a d :: a.withBases
@@ -243,6 +249,11 @@ theorem entailsByElimination_sound (env : Env) {fs : List Lin} {g : Lin}
   intro hneg
   unfold entailsByElimination at he
   simp only at he
+  simp only [Bool.or_eq_true, Bool.and_eq_true] at he
+  obtain ⟨atomOrder, he⟩ : ∃ atomOrder : List Atom, (eliminate atomOrder _).any contradicts = true := by
+    rcases he with he | ⟨_, he⟩
+    · exact ⟨_, he⟩
+    · exact ⟨_, he⟩
   rcases List.any_eq_true.mp he with ⟨f, hf, hc⟩
   refine contradicts_false env hc (eliminate_nonneg env _ _ ?_ f hf)
   intro y hy
