@@ -36,3 +36,7 @@ srcDir = "vendor/anneal/theory"
 
 [[lean_lib]]
 name = "ClamsCert"
+
+[[lean_exe]]
+name = "clams-bridge"
+root = "ClamsBridge"
