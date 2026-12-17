@@ -76,3 +76,22 @@ _vec_struct_shapes:
 	sub	x4, x5, x4
 	str	x4, [x1, #16]
 	ret
+
+.globl _vec_replicate_shapes
+.p2align 2
+_vec_replicate_shapes:
+	mov	x5, x0
+	ld1r	{v24.4s}, [x0]
+	ld2r	{v25.8h, v26.8h}, [x0], #4
+	ld3r	{v27.16b, v28.16b, v29.16b}, [x0]
+	mov	x3, #24
+	ld4r	{v0.2d, v1.2d, v2.2d, v3.2d}, [x0], x3
+	ld1r	{v4.8b}, [x0]
+	ld2r	{v5.2s, v6.2s}, [x0], #8
+	st1	{v24.16b - v27.16b}, [x1], #64
+	st1	{v28.16b, v29.16b}, [x1], #32
+	st1	{v0.16b - v3.16b}, [x1], #64
+	st1	{v4.16b - v6.16b}, [x1], #48
+	sub	x5, x0, x5
+	str	x5, [x1]
+	ret

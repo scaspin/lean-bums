@@ -249,3 +249,29 @@ keeps `keys+240` (the round count) across stores to `output`.
 enters a two-block loop (`subs x17, x17, #32`) after zero or one single blocks. The search merges
 both entries into one invariant `out + 16·v`, which loses the fact that `len − 16·v` is a
 multiple of 32. The 32-byte store at the loop head then cannot be bounded.
+
+**Coverage push (Step I).** The sweep is at 72 of 84 with no regressions. `KeccakF1600_hw` and
+`CRYPTO_rndr_multiple8` are new. Every check peaks under 12 MB on one core.
+- **`adr`** to a data label, and **text-section tables:** a `.quad`/`.long`/... run inside `.text`
+  is moved into the data image at its pending `.align`, with its labels. Keccak's round-constant
+  table lives there.
+- **`mrs`** writes an unknown value and clears the flags (a `Havocs` step, like `vecToGpr`).
+- **`ld1r`–`ld4r`** parse to element loads. Hardware difftest: `vec_replicate_shapes`, 50 seeds.
+- **Low mask of an aligned data pointer:** `(D + c) & m` with `m < 2^k` and `D` aligned to `2^k`
+  is the constant `c & m`.
+- **`sub xd, sp, xm, lsl #k`** (`subSpReg`).
+- **Cuts carry the pending compare:** `Inv.cmp`, matched by `subsumes` after instantiation, at heads
+  where the flags are live across the loop (`cbnz` does not end the scan). ChaCha's main loop
+  `subs x2, x2, #64 … b.lo` now verifies.
+- **Search:** separate limits for ordinary cuts (8) and data-driven cuts (32); `jumps` also compares
+  stack slots; down-counters get the pre-decrement floors `g − d ≥ 0` and `g − d − 1 ≥ 0`.
+
+Failures that remain (12):
+- ChaCha20_ctr32_{nohw,neon}: the byte tail loop needs two variables, the remaining length and
+  the tail index, and the search unrolls it instead.
+- vpaes_cbc_encrypt, vpaes_ctr32_encrypt_blocks: as above, one invariant per parity of `len/16`.
+- gcm_ghash_v8: the pointer step is a `csel` of 0 or 16.
+- mldsa_rej_uniform{,_eta2,_eta4}, mlkem_rej_uniform: table index and store step from a vector lane.
+- bn_mul_mont: `and x22, x22, #-16` of `sp − 8·num`. Exact only if `Runs` assumes a 16-byte
+  aligned entry `sp` (AAPCS64), which is not in the trusted statement yet.
+- chacha20_poly1305_{seal,open}: parse now; the cut search does not finish in 900 s.

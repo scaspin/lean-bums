@@ -65,6 +65,7 @@ structure Chunk where
 inductive Instr where
   | addSub (op : AddSubOp) (setFlags : Bool) (w : Width) (rd rn : Nat) (operand : Operand)
   | addSpReg (rd rm amount : Nat)
+  | subSpReg (rd rm amount : Nat)
   | addSubCarry (op : AddSubOp) (setFlags : Bool) (w : Width) (rd rn rm : Nat)
   | logical (op : LogicalOp) (setFlags : Bool) (w : Width) (rd rn : Nat) (operand : Operand)
   | movz (w : Width) (rd : Nat) (value : Nat)
@@ -89,12 +90,14 @@ inductive Instr where
   | vecStoreElems (elems : List Chunk) (address : Address)
   | vecCompute (text : String)
   | vecToGpr (rd : Nat) (text : String)
+  | sysRead (rd : Nat) (text : String)
   | branch (target : Nat)
   | branchCond (cond : Cond) (target : Nat)
   | compareBranch (nonzero : Bool) (w : Width) (rt : Nat) (target : Nat)
   | testBranch (nonzero : Bool) (rt : Nat) (bit : Nat) (target : Nat)
   | call (target : Nat)
   | adrp (rd : Nat) (dataOffset : Int)
+  | adr (rd : Nat) (dataOffset : Int)
   | addPageOffset (rd rn : Nat) (dataOffset : Int)
   | ret
   | nop

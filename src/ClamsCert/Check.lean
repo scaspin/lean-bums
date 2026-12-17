@@ -234,6 +234,10 @@ def addOpt : Option Lin → Option Lin → Option Lin
   | some b, some o => some (b.add o)
   | _, _ => none
 
+def subOpt : Option Lin → Option Lin → Option Lin
+  | some b, some o => some (b.sub o)
+  | _, _ => none
+
 structure SEffective where
   address : Option Lin
   writeback : Option (Option Lin)
@@ -370,7 +374,10 @@ def alignedAnd (σ : AState) (rn mask : Nat) : Option Lin :=
       | ⟨c, [(.dataBase, 1)]⟩ =>
         match (List.range 65).find? (fun k => mask / 2 ^ k == 2 ^ (64 - k) - 1 && entails σ.facts (alignFact k)) with
         | some k => some (Lin.atomPlus .dataBase (c - c % 2 ^ k + ((c % 2 ^ k).toNat &&& mask % 2 ^ k : Nat)))
-        | none => none
+        | none =>
+          match (List.range 65).find? (fun k => decide (mask < 2 ^ k) && entails σ.facts (alignFact k)) with
+          | some k => some (Lin.ofConst (((c % 2 ^ k).toNat &&& mask : Nat) : Int))
+          | none => none
       | _ => none
     else none
   | none => none
@@ -441,8 +448,9 @@ def symLogical (σ : AState) (op : LogicalOp) (setFlags : Bool) (w : Width) (rn 
   | .and, .imm mask =>
     match (List.range w.bits).find? (fun k => 2 ^ k = mask + 1) with
     | some k =>
-      (rangedAtom σ rn).map fun a =>
-        (Lin.atom a).sub ((Lin.atom (.quot a (2 ^ k))).scale (2 ^ k : Nat))
+      match rangedAtom σ rn with
+      | some a => some ((Lin.atom a).sub ((Lin.atom (.quot a (2 ^ k))).scale (2 ^ k : Nat)))
+      | none => if w = .w64 then alignedAnd σ rn mask else none
     | none =>
       match w, (List.range 64).find? (fun k => mask + 2 ^ k = 2 ^ 64) with
       | .w64, some k => highMask σ rn k
@@ -614,10 +622,14 @@ def symStep (setup : Setup) (i : Instr) (σ : AState) : Option AState :=
     | none => none
   | .addSpReg rd rm amount =>
     some (σ.writeXorSp rd (addOpt (σ.readXorSp 31) (σ.offsetLin (.reg rm amount))))
+  | .subSpReg rd rm amount =>
+    some (σ.writeXorSp rd (subOpt (σ.readXorSp 31) (σ.offsetLin (.reg rm amount))))
   | .vecCompute _ => some σ
   | .vecToGpr rd _ => some (σ.writeX rd none)
+  | .sysRead rd _ => some ((σ.writeX rd none).withCmp none)
   | .adrp rd offset => some (σ.writeX rd (some (Lin.atom (.dataPage offset))))
   | .addPageOffset rd rn offset => some (σ.writeXorSp rd (pageTarget σ rn offset))
+  | .adr rd offset => some (σ.writeX rd (some (Lin.atomPlus .dataBase offset)))
   | .nop => some σ
   | .branch _ | .branchCond .. | .compareBranch .. | .testBranch .. | .ret | .call _
   | .unknown _ => none
@@ -767,6 +779,7 @@ structure Inv where
   facts : List Lin
   lows : List (Nat × Lin)
   cells : List MemCell
+  cmp : Option Tracked := none
   deriving DecidableEq, Repr
 
 def Inv.toState (inv : Inv) : AState where
@@ -774,7 +787,7 @@ def Inv.toState (inv : Inv) : AState where
   sp := inv.sp
   slots := inv.slots
   facts := inv.facts
-  cmp := none
+  cmp := inv.cmp
   bound _ := none
   low k := (inv.lows.find? (·.1 = k)).map (·.2)
   cells := inv.cells
@@ -833,6 +846,17 @@ def agreesIn (facts : List Lin) (inst : List Lin) (l : Lin) (m : Option Lin) : B
   | some l', some m' => l'.eqv m' || (entails facts (l'.sub m') && entails facts (m'.sub l'))
   | _, _ => false
 
+def cmpAgrees (inst : List Lin) (current : Option Tracked) : Option Tracked → Bool
+  | none => true
+  | some (.sub w a b) =>
+    match a.subst inst, b.subst inst, current with
+    | some a', some b', some (.sub w' x y) => w == w' && a'.eqv x && b'.eqv y
+    | _, _, _ => false
+  | some (.test w r) =>
+    match r.subst inst, current with
+    | some r', some (.test w' x) => w == w' && r'.eqv x
+    | _, _ => false
+
 def subsumes (σ : AState) (inv : Inv) : Bool :=
   match instOf σ inv with
   | none => false
@@ -852,7 +876,8 @@ def subsumes (σ : AState) (inv : Inv) : Bool :=
     inv.lows.all (fun q => decide (q.1 < 31) && agreesIn σ.facts inst q.2 (σ.read32 q.1)) &&
     inv.cells.all (fun c => match c.addr.subst inst, c.value.subst inst with
       | some a, some v => σ.cells.any fun d => d.width == c.width && d.addr.eqv a && d.value.eqv v
-      | _, _ => false)
+      | _, _ => false) &&
+    cmpAgrees inst σ.cmp inv.cmp
 
 def cutsAt (cuts : List (Nat × Inv)) (pc : Nat) : List Inv :=
   (cuts.filter (·.1 = pc)).map (·.2)

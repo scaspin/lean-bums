@@ -166,6 +166,19 @@ theorem Value.add {a b : Option Lin} {x y : BitVec 64} (ha : Value env a x) (hb 
       rw [Lin.eval_add]
       exact (toNat_add x y).trans ((ha p rfl).add (hb q rfl))
 
+theorem Value.sub {a b : Option Lin} {x y : BitVec 64} (ha : Value env a x) (hb : Value env b y) :
+    Value env (subOpt a b) (x - y) := by
+  intro l hl
+  cases a with
+  | none => cases hl
+  | some p =>
+    cases b with
+    | none => cases hl
+    | some q =>
+      cases hl
+      rw [Lin.eval_sub]
+      exact (toNat_sub x y).trans ((ha p rfl).sub (hb q rfl))
+
 theorem offset_sound (h : Rel r env σ s) (o : Offset) :
     Value env (σ.offsetLin o) (s.offsetValue o) := by
   intro l hl
@@ -1462,7 +1475,42 @@ theorem alignedAnd_value (h : Rel R env σ s) {rn mask : Nat} {l : Lin} (hl : al
           congr 1
           rw [Int.natCast_add, hsplit.2]
           omega
-        · cases hl
+        · split at hl
+          · rename_i k hk
+            cases hl
+            have hk' := List.find?_some hk
+            have hkr := List.mem_range.mp (List.mem_of_find?_eq_some hk)
+            simp only [Bool.and_eq_true, decide_eq_true_eq] at hk'
+            obtain ⟨hmk, hfact⟩ := hk'
+            have hf := entails_sound env hfact h.facts
+            simp only [alignFact, Lin.eval_sub, Lin.eval_scale, Lin.eval_atom, Atom.eval] at hf
+            have hp : (0 : Int) < 2 ^ k := by exact_mod_cast Nat.two_pow_pos k
+            have hdm := Int.emod_add_mul_ediv (env.data.toNat : Int) (2 ^ k)
+            have hdn := Int.emod_nonneg (env.data.toNat : Int) (Int.ne_of_gt hp)
+            push_cast at hf
+            rw [Int.mul_comm] at hdm
+            have hD : env.data.toNat % 2 ^ k = 0 := by
+              have : (env.data.toNat : Int) % 2 ^ k = 0 := by omega
+              exact_mod_cast this
+            have e := exact_of_range (readX_sound h rn x hx) (inRange_sound h hr).1 (inRange_sound h hr).2
+            have en : x.eval env = c + env.data.toNat := by
+              rw [← Lin.eval_norm, hn]; simp [Lin.eval, sumTerms, Atom.eval]
+            have hsplit := aligned_split (e.trans en) hD
+            have hmlt : mask < 2 ^ 64 :=
+              Nat.lt_of_lt_of_le hmk (Nat.pow_le_pow_right (by omega) (by omega))
+            have hlow : (s.readX rn).toNat &&& mask = (s.readX rn).toNat % 2 ^ k &&& mask := by
+              apply Nat.eq_of_testBit_eq
+              intro i
+              rw [Nat.testBit_and, Nat.testBit_and, Nat.testBit_mod_two_pow]
+              by_cases hi : i < k
+              · simp [hi]
+              · have : mask.testBit i = false :=
+                  Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hmk (Nat.pow_le_pow_right (by omega) (by omega)))
+                simp [this]
+            rw [BitVec.toNat_and, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hmlt, hlow, hsplit.1,
+              Lin.eval_ofConst]
+            exact Cg.refl _
+          · cases hl
       · cases hl
     · cases hl
 
@@ -1541,6 +1589,15 @@ theorem logical_value (h : Rel R env σ s) (op : LogicalOp) (setFlags : Bool)
   · rename_i mask
     split at hl
     · rename_i k hk
+      split at hl
+      rotate_left
+      · simp only [ite_true] at hl
+        unfold Width.trunc State.operand
+        exact alignedAnd_value h hl
+      rename_i a ha
+      have hl : ((rangedAtom σ rn).map fun a =>
+          (Lin.atom a).sub ((Lin.atom (.quot a (2 ^ k))).scale (2 ^ k : Nat))) = some l := by
+        rw [ha]; exact hl
       obtain ⟨hkb, hmask, hev⟩ := and_mask_value h hk hl
       simp only [Width.bits] at hkb
       have hlt : mask < 2 ^ 64 := by
@@ -1643,6 +1700,13 @@ theorem logical_value32 (h : Rel R env σ s) (op : LogicalOp) (setFlags : Bool)
   · rename_i mask
     split at hl
     · rename_i k hk
+      split at hl
+      rotate_left
+      · simp only [ite_false, reduceCtorEq] at hl
+      rename_i a ha
+      have hl : ((rangedAtom σ rn).map fun a =>
+          (Lin.atom a).sub ((Lin.atom (.quot a (2 ^ k))).scale (2 ^ k : Nat))) = some l := by
+        rw [ha]; exact hl
       obtain ⟨hkb, hmask, hev⟩ := and_mask_value h hk hl
       simp only [Width.bits] at hkb
       have hpk : 2 ^ k ≤ 2 ^ 32 := Nat.pow_le_pow_right (by omega) (by omega)
@@ -2713,8 +2777,16 @@ theorem step_sound {setup : Setup} {θ : Valuation} {s₀ : State} (ctx : Ctx se
     obtain ⟨rfl, rfl⟩ := hexec
     exact ⟨by simp, (writeXorSp_sound h rd
       (Value.add (readXorSp_sound h 31) (offset_sound h _))).next, by simp [State.next]⟩
+  | subSpReg rd rm amount =>
+    simp only [symStep, Option.some.injEq] at hsym
+    subst hsym
+    simp only [exec, Option.some.injEq, Prod.mk.injEq] at hexec
+    obtain ⟨rfl, rfl⟩ := hexec
+    exact ⟨by simp, (writeXorSp_sound h rd
+      (Value.sub (readXorSp_sound h 31) (offset_sound h _))).next, by simp [State.next]⟩
   | vecCompute text => cases hexec
   | vecToGpr rd text => cases hexec
+  | sysRead rd text => cases hexec
   | mulHigh signed rd rn rm =>
     simp only [symStep, Option.some.injEq] at hsym
     subst hsym
@@ -2766,6 +2838,14 @@ theorem step_sound {setup : Setup} {θ : Valuation} {s₀ : State} (ctx : Ctx se
     refine ⟨by simp, (writeX_sound h rd (Value.ofSome ?_)).frame rfl rfl rfl, by simp [State.next]⟩
     rw [Lin.eval_atom, h.data]
     exact toNat_ofNat _
+  | adr rd offset =>
+    simp only [symStep, Option.some.injEq] at hsym
+    subst hsym
+    simp only [exec, Option.some.injEq, Prod.mk.injEq] at hexec
+    obtain ⟨rfl, rfl⟩ := hexec
+    refine ⟨by simp, (writeX_sound h rd (Value.ofSome ?_)).frame rfl rfl rfl, by simp [State.next]⟩
+    rw [Lin.eval_atomPlus, h.data]
+    exact (toNat_add _ _).trans ((Cg.refl _).add (toNat_ofInt offset))
   | addPageOffset rd rn offset =>
     simp only [symStep, Option.some.injEq] at hsym
     subst hsym
@@ -3123,6 +3203,27 @@ theorem agreesIn_sound {facts inst : List Lin} {l : Lin} {m : Option Lin}
   rw [e]
   exact hx m' rfl
 
+theorem cmpAgrees_sound {env : Env} {inst : List Lin} {current t : Option Tracked} {f : Flags}
+    (hag : cmpAgrees inst current t = true) (hok : CmpOk env current f) :
+    CmpOk (env.instantiate inst) t f := by
+  rcases t with _ | ⟨w, a, b⟩ | ⟨w, r⟩
+  · exact cmpOk_none _ _
+  · rcases ha : a.subst inst with _ | a' <;> rcases hb : b.subst inst with _ | b' <;>
+      rcases current with _ | ⟨w', x, y⟩ | ⟨w', x⟩ <;>
+      simp only [cmpAgrees, ha, hb, Bool.false_eq_true] at hag
+    simp only [Bool.and_eq_true, beq_iff_eq] at hag
+    obtain ⟨⟨rfl, hx⟩, hy⟩ := hag
+    have ea := (Lin.eval_subst env ha).symm.trans (Lin.eval_eqv env hx)
+    have eb := (Lin.eval_subst env hb).symm.trans (Lin.eval_eqv env hy)
+    cases w <;> simp only [CmpOk] at hok ⊢ <;> rw [ea, eb] <;> exact hok
+  · rcases hr : r.subst inst with _ | r' <;>
+      rcases current with _ | ⟨w', x, y⟩ | ⟨w', x⟩ <;>
+      simp only [cmpAgrees, hr, Bool.false_eq_true] at hag
+    simp only [Bool.and_eq_true, beq_iff_eq] at hag
+    obtain ⟨rfl, hx⟩ := hag
+    have er := (Lin.eval_subst env hr).symm.trans (Lin.eval_eqv env hx)
+    cases w <;> simp only [CmpOk] at hok ⊢ <;> rw [er] <;> exact hok
+
 theorem subsumes_sound {R : Nat} (h : Rel R env σ s) {inv : Inv}
     (hsub : subsumes σ inv = true) : ∃ inst, Rel R (env.instantiate inst) inv.toState s := by
   unfold subsumes at hsub
@@ -3131,8 +3232,8 @@ theorem subsumes_sound {R : Nat} (h : Rel R env σ s) {inv : Inv}
   rename_i inst _
   refine ⟨inst, ?_⟩
   simp only [Bool.and_eq_true, List.all_eq_true, List.mem_range] at hsub
-  obtain ⟨⟨⟨⟨⟨hregs, hsp⟩, hslots⟩, hfacts⟩, hlows⟩, hcells⟩ := hsub
-  refine ⟨?_, ?_, ?_, h.code, h.data, ?_, cmpOk_none _ _, ?_, ?_, ?_, h.image⟩
+  obtain ⟨⟨⟨⟨⟨⟨hregs, hsp⟩, hslots⟩, hfacts⟩, hlows⟩, hcells⟩, hcmp⟩ := hsub
+  refine ⟨?_, ?_, ?_, h.code, h.data, ?_, cmpAgrees_sound hcmp h.cmp, ?_, ?_, ?_, h.image⟩
   · intro k l hk hl
     have := hregs k hk
     rw [hl] at this
@@ -3710,6 +3811,16 @@ theorem good_havoc {setup : Setup} {θ : Valuation} {s₀ : State}
       have hpc : (s.writeX rd x).next.pc = s.pc + 1 := by simp [State.next]
       exact Or.inl ⟨vs, f, false, _, hpc ▸ hall _ (List.mem_singleton_self _),
         (writeX_sound hrel rd Value.ofNone).next⟩
+  | sysRead rd text x fl =>
+    rcases walk_unfold hi hw with ⟨hr, _⟩ | ⟨hr, _⟩ | ⟨_, next, hnext, hall⟩
+    · cases hr
+    · cases hr
+    · simp only [astep, symStep, Option.map_some, Option.some.injEq] at hnext
+      subst hnext
+      have hpc : { s.writeX rd x with flags := fl }.next.pc = s.pc + 1 := by simp [State.next]
+      exact Or.inl ⟨vs, f, false, _, hpc ▸ hall _ (List.mem_singleton_self _),
+        ((writeX_sound hrel rd Value.ofNone).reflag (u := { s.writeX rd x with flags := fl })
+          rfl rfl rfl (cmpOk_none _ _)).next⟩
 
 theorem steps_sound {setup : Setup} {θ : Valuation} {s₀ : State} (ctx : Ctx setup θ s₀)
     {p : Program} {cuts : List (Nat × Inv)} (hcuts : CutsOk setup p cuts)

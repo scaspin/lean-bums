@@ -17,7 +17,7 @@ def stableCells (cs : List MemCell) (σ : AState) : List MemCell :=
 
 def AState.toInv (σ : AState) : Inv :=
   ⟨(List.range 31).filterMap (fun k => (σ.regs k).map (k, ·)), σ.sp, σ.slots, [], σ.facts,
-    (List.range 31).filterMap (fun k => (σ.low k).map (k, ·)), σ.cells.filter (!·.hasVar)⟩
+    (List.range 31).filterMap (fun k => (σ.low k).map (k, ·)), σ.cells.filter (!·.hasVar), none⟩
 
 def sameValue (a b : Option Lin) : Bool :=
   match a, b with
@@ -29,7 +29,7 @@ def joinInv (a b : Inv) : Inv :=
     if sameValue a.sp b.sp then a.sp else none,
     a.slots.filter (fun q => b.slots.any fun r => r.1 == q.1 && q.2.eqv r.2),
     [], a.facts.filter (entails b.facts ·),
-    a.lows.filter (fun (k, l) => sameValue (some l) (b.toState.read32 k)), stableCells a.cells b.toState⟩
+    a.lows.filter (fun (k, l) => sameValue (some l) (b.toState.read32 k)), stableCells a.cells b.toState, none⟩
 
 def Lin.mentions (l : Lin) (a : Atom) : Bool := l.nonzero.any (·.1 = a)
 
@@ -80,7 +80,7 @@ def generalizeAt (limits : List Int) (base later : AState) : Option Inv :=
       | none => []
     let floors := regs.flatMap fun (k, g) =>
       match deltas.lookup k with
-      | some (some d) => if d < 0 then [g, g.addConst (-1), g.addConst d] else []
+      | some (some d) => if d < 0 then [g, g.addConst (-1), g.addConst d, g.addConst (-d), g.addConst (-d - 1)] else []
       | _ => []
     let fixed := deltas.filterMap fun (k, d) =>
       if d = some 0 then base.regs k else none
@@ -126,12 +126,12 @@ def generalizeAt (limits : List Int) (base later : AState) : Option Inv :=
     let facts := (base.facts.filter (!·.hasVar)) ++ v :: candidates
     ⟨regs, if deltaOf base.sp later.sp = some 0 then base.sp else none,
       base.slots.filter fun q => !q.2.hasVar && later.slots.contains q, [pivot], facts, lows,
-      stableCells (base.cells.filter (!·.hasVar)) later⟩
+      stableCells (base.cells.filter (!·.hasVar)) later, none⟩
 
 def Inv.dropVars (inv : Inv) : Inv :=
   ⟨inv.regs.filter (!·.2.hasVar), (inv.sp.filter (!·.hasVar)),
     inv.slots.filter (!·.2.hasVar), [], inv.facts.filter (!·.hasVar), inv.lows.filter (!·.2.hasVar),
-    inv.cells.filter (!·.hasVar)⟩
+    inv.cells.filter (!·.hasVar), none⟩
 
 def refineWith (inv : Inv) (σ : AState) : Inv :=
   match instOf σ inv with
@@ -208,12 +208,12 @@ def Inv.renameVars (inv : Inv) (inst : List Lin) : Option Inv := do
   let slots ← inv.slots.mapM fun (o, l) => (l.subst inst).map ((o, ·.norm))
   let facts ← inv.facts.mapM fun f => (f.subst inst).map (·.norm)
   let lows ← inv.lows.mapM fun (k, l) => (l.subst inst).map ((k, ·.norm))
-  pure ⟨regs, sp, slots, inv.pivots, facts, lows, inv.cells.filter (!·.hasVar)⟩
+  pure ⟨regs, sp, slots, inv.pivots, facts, lows, inv.cells.filter (!·.hasVar), none⟩
 
 def Inv.keepVars (inv : Inv) (vs : List Nat) : Inv :=
   let ok := fun (l : Lin) => l.varIndices.all vs.contains
   ⟨inv.regs.filter (ok ·.2), inv.sp.filter ok, inv.slots.filter (ok ·.2), inv.pivots,
-    inv.facts.filter ok, inv.lows.filter (ok ·.2), inv.cells.filter (!·.hasVar)⟩
+    inv.facts.filter ok, inv.lows.filter (ok ·.2), inv.cells.filter (!·.hasVar), none⟩
 
 def AState.toInvRebased (σ : AState) (unitOnly : Bool) : Option Inv := do
   let found := σ.varIndices.filterMap fun j => (σ.pivotRegisterFor unitOnly j).map (j, ·)
@@ -308,7 +308,7 @@ def generalizeOuterWith (inv : Inv) (later : AState) (choose : List (Nat × Lin 
       | some l' => later.slots.any fun r => r.1 == q.1 && l'.eqv r.2
       | none => false,
     inv.pivots ++ [pivot], oldFacts ++ v :: floors.filter plausible,
-    inv.lows.filter fun (k, l) => agrees inst l (later.read32 k), stableCells inv.cells later⟩
+    inv.lows.filter fun (k, l) => agrees inst l (later.read32 k), stableCells inv.cells later, none⟩
 
 def bestScored (scored : List (Nat × Lin × Nat)) : Option (Nat × Lin × Nat) :=
   scored.foldl (fun best q => match best with
@@ -415,15 +415,18 @@ def constantJump (a b : Lin) : Bool :=
     | _, _ => false
 
 def jumps (a b : AState) : Bool :=
-  (List.range 31).any fun k =>
+  (List.range 31).any (fun k =>
     match a.regs k, b.regs k with
     | some x, some y => constantJump x y
-    | _, _ => false
+    | _, _ => false) ||
+  a.slots.any fun (o, x) => b.slots.any fun (o', y) => o == o' && constantJump x y
 
 def dataDriven (states : List AState) : Bool :=
   states.any fun a => states.any fun b => jumps a b
 
 def cutLimit : Nat := 8
+
+def dataCutLimit : Nat := 32
 
 def constSplit (g : Inv) (τ : AState) : Bool :=
   (List.range 31).any fun k =>
@@ -439,9 +442,11 @@ def absorbAt (limits : List Int) (stable : AState → Inv → Bool) (invs : List
   if invs.any (fun e => subsumes σ e.2) then invs
   else
     let fresh := invs ++ [(none, σ.toInvBest false)]
+    let room := invs.length < cutLimit ||
+      (invs.length < dataCutLimit && invs.all fun e => jumps e.2.toState σ)
     match origin with
     | none =>
-      if invs.length < cutLimit then fresh
+      if room then fresh
       else match invs with
         | [] => fresh
         | e :: rest => (e.1, widen limits true e.2 σ) :: rest
@@ -457,7 +462,7 @@ def absorbAt (limits : List Int) (stable : AState → Inv → Bool) (invs : List
           (options e).find? (fun g => !lossy e.2 σ g && stable σ g) |>.map (e, j, ·)) with
       | some (e, j, g) => invs.set j (e.1, g)
       | none =>
-        if invs.length < cutLimit then fresh
+        if room then fresh
         else match ordered with
           | (e, j) :: _ => invs.set j (e.1, widen limits true e.2 σ)
           | [] => fresh
@@ -467,7 +472,7 @@ def absorbData (limits : List Int) (invs : List Inv) (σ : AState) : Option (Lis
   else
     match invs.zipIdx.find? (fun (e, _) => !jumps e.toState σ) with
     | some (e, j) => some (invs.set j (widen limits false e σ))
-    | none => if invs.length < cutLimit then some (invs ++ [σ.toInvBest false]) else none
+    | none => if invs.length < dataCutLimit then some (invs ++ [σ.toInvBest false]) else none
 
 def absorbAllData (limits : List Int) (invs : List Inv) : List AState → Option (List Inv)
   | [] => some invs
@@ -495,6 +500,65 @@ def AState.simplifyPinned (σ : AState) : AState :=
       sp := σ.sp.map simplify
       slots := σ.slots.map fun (o, l) => (o, simplify l) }
 
+def readsFlags : Instr → Bool
+  | .branchCond .. | .condSel .. | .condCmp .. | .addSubCarry .. => true
+  | _ => false
+
+def setsFlags : Instr → Bool
+  | .addSub _ setFlags .. | .logical _ setFlags .. => setFlags
+  | _ => false
+
+def endsBlock : Instr → Bool
+  | .branch _ | .compareBranch .. | .testBranch .. | .call _ | .ret | .unknown _ => true
+  | _ => false
+
+def flagsLive (p : Program) : Nat → Nat → Bool
+  | 0, _ => false
+  | fuel + 1, pc =>
+    match p[pc]? with
+    | none => false
+    | some i =>
+      if readsFlags i then true
+      else if setsFlags i || endsBlock i then false
+      else flagsLive p fuel (pc + 1)
+
+def flagsLiveAcross (p : Program) : Nat → Nat → Bool
+  | 0, _ => false
+  | fuel + 1, pc =>
+    match p[pc]? with
+    | none => false
+    | some i =>
+      if readsFlags i then true
+      else if setsFlags i then false
+      else match i with
+        | .compareBranch .. | .testBranch .. => flagsLiveAcross p fuel (pc + 1)
+        | _ => if endsBlock i then false else flagsLiveAcross p fuel (pc + 1)
+
+def Tracked.mapLins (f : Lin → Option Lin) : Tracked → Option Tracked
+  | .sub w a b => do pure (.sub w (← f a) (← f b))
+  | .test w r => do pure (.test w (← f r))
+
+def expressByRegs (σ : AState) (target : AState) (l : Lin) : Option Lin :=
+  match l.norm.constant? with
+  | some c => some (Lin.ofConst c)
+  | none =>
+    (List.range 31).findSome? fun k =>
+      match σ.regs k, target.regs k with
+      | some r, some r' => ((l.sub r).norm.constant?).map r'.addConst
+      | _, _ => none
+
+def carryCmp (arrived : List AState) (inv : Inv) : Inv :=
+  if inv.cmp.isSome then inv
+  else
+    match arrived.find? (fun σ => subsumes σ inv) with
+    | some σ =>
+      match σ.cmp.bind (·.mapLins (expressByRegs σ inv.toState)) with
+      | some t =>
+        let candidate := { inv with cmp := some t }
+        if subsumes σ candidate then candidate else inv
+      | none => inv
+    | none => inv
+
 def searchRound (setup : Setup) (p : Program) (entry : Nat) (heads : List Nat)
     (cuts : List (Nat × Inv)) : List (Nat × Inv) × List Nat :=
   let fuel := walkFuel p
@@ -514,7 +578,9 @@ def searchRound (setup : Setup) (p : Program) (entry : Nat) (heads : List Nat)
     else if loopHeads.contains head then false
     else disagrees (here head) || (here head).any unpivotable ||
       (oldAt head).any fun g => (here head).any (constSplit g)
-  (heads.flatMap fun head =>
+  let withCmp := fun head (invs : List (Nat × Inv)) =>
+    if flagsLiveAcross p 256 head then invs.map fun (h, inv) => (h, carryCmp (here head) inv) else invs
+  (heads.flatMap fun head => withCmp head <|
     if driven head then
       ((dataCuts head).getD []).map (head, ·)
     else if loopHeads.contains head then
@@ -572,28 +638,6 @@ def calleeBodies (p : Program) : Array Bool :=
     | some (.call target) => some target
     | _ => none
   reachable p (4 * p.size + 4) targets (Array.replicate p.size false)
-
-def readsFlags : Instr → Bool
-  | .branchCond .. | .condSel .. | .condCmp .. | .addSubCarry .. => true
-  | _ => false
-
-def setsFlags : Instr → Bool
-  | .addSub _ setFlags .. | .logical _ setFlags .. => setFlags
-  | _ => false
-
-def endsBlock : Instr → Bool
-  | .branch _ | .compareBranch .. | .testBranch .. | .call _ | .ret | .unknown _ => true
-  | _ => false
-
-def flagsLive (p : Program) : Nat → Nat → Bool
-  | 0, _ => false
-  | fuel + 1, pc =>
-    match p[pc]? with
-    | none => false
-    | some i =>
-      if readsFlags i then true
-      else if setsFlags i || endsBlock i then false
-      else flagsLive p fuel (pc + 1)
 
 def denseHeads (p : Program) (stride : Nat) : List Nat :=
   let inside := calleeBodies p

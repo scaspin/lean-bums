@@ -56,6 +56,12 @@ theorem toNat_add (a b : BitVec 64) : Cg ((a + b).toNat) (a.toNat + b.toNat) := 
   rw [BitVec.toNat_add]
   omega
 
+theorem toNat_sub (a b : BitVec 64) : Cg ((a - b).toNat) ((a.toNat : Int) - b.toNat) := by
+  unfold Cg W
+  rw [BitVec.toNat_sub]
+  have hb := b.isLt
+  omega
+
 theorem toNat_ofNat (n : Nat) : Cg ((BitVec.ofNat 64 n).toNat) n := by
   unfold Cg W
   simp only [BitVec.toNat_ofNat]

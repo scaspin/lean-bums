@@ -20,7 +20,7 @@ partial def why (setup : Setup) (p : Program) (cuts : List (Nat × Inv)) :
                     else some s!"bad return at {pc} caller={returnsToCaller σ} ok={returnsOk setup σ} x0={reprStr (σ.regs 0)} bound0={σ.bound 0}"
         else
           match astep setup i σ pc with
-          | none => some s!"astep failed at {pc}: {reprStr i}\n  σregs={reprStr ((List.range 31).map σ.regs)}\n  σsp={reprStr σ.sp}\n  facts={reprStr σ.facts}"
+          | none => some s!"astep failed at {pc}: {reprStr i}\n  σregs={reprStr ((List.range 31).map σ.regs)}\n  σsp={reprStr σ.sp}\n  σcmp={reprStr σ.cmp}\n  facts={reprStr σ.facts}"
           | some next => next.findSome? fun q => why setup p cuts fuel false q.1 q.2 (s!"{pc}" :: trail)
 
 
@@ -110,6 +110,15 @@ def all : List (String × List Contract) := [
   ("sha512_block_data_order_hw", «sha512_block_data_order_hw»),
   ("sha512_block_data_order_nohw", «sha512_block_data_order_nohw»)]
 
+def largestReserve : Nat := 2 ^ 20
+
+def leastPassing (passes : Nat → Bool) (low high : Nat) : Nat :=
+  if h : low + 1 < high then
+    let mid := (low + high) / 2
+    if passes (16 * mid) then leastPassing passes low mid else leastPassing passes mid high
+  else 16 * high
+termination_by high - low
+
 def brief (s : String) : String := (((s.splitOn "\n").head!).take 160).toString
 
 def detail (dir symbol : String) : IO Unit := do
@@ -124,33 +133,38 @@ def detail (dir symbol : String) : IO Unit := do
           let fuel := walkFuel p.program
           IO.println s!"entry {entry}, cuts {cuts.map (·.1)}"
           for (pc, inv) in cuts do
-            IO.println s!"cut {pc}: pivots {inv.pivots} regs {reprStr inv.regs} facts {reprStr inv.facts}"
+            IO.println s!"cut {pc}: pivots {inv.pivots} slots {reprStr inv.slots} lows {reprStr inv.lows} cells {reprStr inv.cells} regs {reprStr inv.regs} cmp {reprStr inv.cmp} facts {reprStr inv.facts}"
           IO.println s!"from entry: {why setup p.program cuts fuel false (initial setup) entry []}"
           for (pc, inv) in cuts do
             IO.println s!"from cut {pc}: {why setup p.program cuts fuel true inv.toState pc []}"
 
 def main (args : List String) : IO Unit := do
-  if let [dir, symbol] := args then return ← detail dir symbol
-  let [dir] := args | return
+  let (dir, only) ← match args with
+    | [dir, "--only", names] => pure (dir, some (names.splitOn ","))
+    | [dir, symbol] => do detail dir symbol; return
+    | [dir] => pure (dir, none)
+    | _ => do IO.println "usage: clams-sweep ASM_DIR [SYMBOL | --only A,B,...]"; return
   let files ← System.FilePath.readDir dir
   let mut parsed : List (String × Parse.Parsed) := []
   for f in files do
     if f.path.extension = some "S" then
       if let .ok p := Parse.parse (← IO.FS.readFile f.path) then
         parsed := parsed ++ [(f.fileName, p)]
-  for (symbol, contracts) in all do
+  for (symbol, contracts) in all.filter (fun (n, _) => only.all (·.contains n)) do
     let some (file, p) := parsed.find? (fun (_, p) => (p.entry symbol).isSome)
       | IO.println s!"{symbol}\tNOSYMBOL"
     let entry := (p.entry symbol).get!
     let c := contracts.head!
     let t0 ← IO.monoMsNow
     let attempt (image : List UInt8) : Option Nat :=
-      let widest : Setup := ⟨c, 1024, p.data.size, image, p.dataAlign⟩
+      let widest : Setup := ⟨c, largestReserve, p.data.size, image, p.dataAlign⟩
       let cuts := searchDense widest p.program entry 32
       let passes (reserve : Nat) : Bool :=
         check { widest with reserve } p.program entry cuts
-      if !passes 1024 then none else ((List.range 65).map (16 * ·)).findSome? fun reserve =>
+      if passes 1024 then ((List.range 65).map (16 * ·)).findSome? fun reserve =>
         if passes reserve then some reserve else none
+      else if passes largestReserve then some (leastPassing passes 64 (largestReserve / 16))
+      else none
     let found := match attempt [] with
       | some r => some (r, "")
       | none => if p.data.isEmpty then none else (attempt p.data.toList).map (·, " with data contents")
@@ -159,7 +173,7 @@ def main (args : List String) : IO Unit := do
     match found with
     | some (r, how) => IO.println s!"{symbol}\t{file}\tverified reserve {r}{how}\t{t1 - t0} ms"
     | none =>
-      let setup : Setup := ⟨c, 1024, p.data.size, p.data.toList, p.dataAlign⟩
+      let setup : Setup := ⟨c, largestReserve, p.data.size, p.data.toList, p.dataAlign⟩
       let cuts := searchDense setup p.program entry 32
       let fuel := walkFuel p.program
       let reason := match why setup p.program cuts fuel false (initial setup) entry [] with

@@ -110,13 +110,20 @@ def isImmediate (text : String) : Bool :=
   t.startsWith "#" || (t.toList.head?.map Char.isDigit |>.getD false)
 
 def splitOperands (text : String) : List String :=
-  let (parts, current, _) := text.toList.foldl (fun (acc : List String × List Char × Nat) c =>
-    let (parts, current, depth) := acc
-    if c == ',' && depth == 0 then (parts ++ [String.ofList current], [], depth)
-    else if c == '[' || c == '{' then (parts, current ++ [c], depth + 1)
-    else if c == ']' || c == '}' then (parts, current ++ [c], depth - 1)
-    else (parts, current ++ [c], depth)) ([], [], 0)
+  let (parts, current, _, _) := text.toList.foldl (fun (acc : List String × List Char × Nat × Bool) c =>
+    let (parts, current, depth, quoted) := acc
+    if c == '\'' then (parts, current ++ [c], depth, !quoted)
+    else if quoted then (parts, current ++ [c], depth, quoted)
+    else if c == ',' && depth == 0 then (parts ++ [String.ofList current], [], depth, quoted)
+    else if c == '[' || c == '{' then (parts, current ++ [c], depth + 1, quoted)
+    else if c == ']' || c == '}' then (parts, current ++ [c], depth - 1, quoted)
+    else (parts, current ++ [c], depth, quoted)) ([], [], 0, false)
   (parts ++ [String.ofList current]).map (·.trimAscii.toString) |>.filter (· ≠ "")
+
+def charLiteral? (text : String) : Option Int :=
+  match text.toList with
+  | ['\'', c, '\''] => some c.toNat
+  | _ => none
 
 def parseCond (text : String) : Option Cond :=
   match text.toLower with
@@ -342,6 +349,15 @@ def elemInstruction (mnemonic : String) (ops : List String) : P (Option Instr) :
     let cs := structChunks regs regBytes e
     let a ← address rest
     pure (some (if mnemonic.startsWith "st" then .vecStoreElems cs a else .vecLoadElems regs cs a))
+  | "ld1r", first :: rest | "ld2r", first :: rest | "ld3r", first :: rest | "ld4r", first :: rest =>
+    let (regs, regBytes) ← vecList first
+    let some e := listElemBytes first | throw s!"bad arrangement {first}"
+    let count := ((mnemonic.drop 2).take 1).toString.toNat!
+    unless regs.length == count do throw s!"wrong register count {first}"
+    let cs := regs.zipIdx.flatMap fun (r, k) =>
+      (List.range (regBytes / e)).map fun i => (⟨r, k * e, 8 * e * i, e⟩ : Chunk)
+    let a ← address rest
+    pure (some (.vecLoadElems regs cs a))
   | _, _ => pure none
 
 def vectorInstruction (mnemonic : String) (ops : List String) : P Instr := do
@@ -410,9 +426,10 @@ def instruction (labels : String → Option Nat) (mnemonic : String) (ops : List
       pure (.addSub op setFlags rd.width rd.index rn.index (← operand rd.width rest))
     else if (parseReg rn).any (·.isSp) then
       let rd ← gprOrSp rd
-      if op != .add || setFlags then throw s!"unsupported {m} from sp"
+      if setFlags then throw s!"unsupported {m} from sp"
       match ← operand .w64 rest with
-      | .reg index .lsl amount => pure (.addSpReg rd.index index amount)
+      | .reg index .lsl amount =>
+        pure (if op == .add then .addSpReg rd.index index amount else .subSpReg rd.index index amount)
       | _ => throw s!"unsupported operand for {m} from sp"
     else
       let rd ← gpr rd
@@ -649,7 +666,9 @@ def dataBytes (directive : String) (offset : Nat) : P (Option (List UInt8)) := d
     | _ => none
   match width with
   | some w =>
-    let values ← (splitOperands rest).mapM immediate
+    let values ← (splitOperands rest).mapM fun v => match charLiteral? v with
+      | some c => pure c
+      | none => immediate v
     pure (some (values.flatMap (littleEndian · w)))
   | none =>
     if name == ".align" || name == ".p2align" then
@@ -693,6 +712,10 @@ def dataReference (dataLabels : String → Option Nat) (text : String) (page : B
       let extra ← if addend.isEmpty then pure 0 else immediate ("0" ++ addend)
       pure (base + extra)
 
+def isTableDirective (text : String) : Bool :=
+  [".quad", ".xword", ".dword", ".long", ".word", ".int", ".short", ".hword", ".byte"].any fun d =>
+    text == d || text.startsWith (d ++ " ")
+
 def parse (source : String) : P Parsed := do
   let stmts := statements source
   let mut labels : List (String × Nat) := []
@@ -701,13 +724,17 @@ def parse (source : String) : P Parsed := do
   let mut bodies : Array Line := #[]
   let mut inData := false
   let mut dataAlign := 0
+  let mut textLabelsSinceBody : List String := []
+  let mut textAlignSinceBody : Option Nat := none
   for s in stmts do
     let mut text := s.text
     repeat
       match labelOf text with
       | some (name, rest) =>
         if inData then dataLabels := dataLabels ++ [(name, data.size)]
-        else labels := labels ++ [(name, bodies.size)]
+        else
+          labels := labels ++ [(name, bodies.size)]
+          textLabelsSinceBody := textLabelsSinceBody ++ [name]
         text := rest
       | none => break
     if text.isEmpty then continue
@@ -720,8 +747,25 @@ def parse (source : String) : P Parsed := do
           | some bytes => data := data ++ bytes.toArray
           | none => pure ()
           dataAlign := max dataAlign (← alignExponent text)
+        else if isTableDirective text then
+          if let some k := textAlignSinceBody then
+            match ← dataBytes s!".p2align {k}" data.size with
+            | some pad => data := data ++ pad.toArray
+            | none => pure ()
+            dataAlign := max dataAlign k
+            textAlignSinceBody := none
+          dataLabels := dataLabels ++ textLabelsSinceBody.map (·, data.size)
+          textLabelsSinceBody := []
+          match ← dataBytes text data.size with
+          | some bytes => data := data ++ bytes.toArray
+          | none => pure ()
+        else
+          let k ← alignExponent text
+          if k > 0 then textAlignSinceBody := some (max k (textAlignSinceBody.getD 0))
       continue
     if inData then continue
+    textLabelsSinceBody := []
+    textAlignSinceBody := none
     bodies := bodies.push ⟨s.number, text⟩
   let lookup := fun (name : String) => (labels.find? (·.1 == name)).map (·.2)
   let dataLookup := fun (name : String) => (dataLabels.find? (·.1 == name)).map (·.2)
@@ -735,6 +779,9 @@ def parse (source : String) : P Parsed := do
         | none => throw s!"unknown call target {l}")
       | "adrp", [rd, ref] => (dataReference dataLookup ref true).map fun off => do
         pure (.adrp (← gpr rd).index (← off))
+      | "mrs", [rd, reg] => some (do pure (.sysRead (← gpr rd).index s!"mrs {reg}"))
+      | "adr", [rd, ref] => (dataLookup ref.trimAscii.toString).map fun off => do
+        pure (.adr (← gpr rd).index off)
       | "add", [rd, rn, ref] => (dataReference dataLookup ref false).map fun off => do
         pure (.addPageOffset (← gprOrSp rd).index (← gprOrSp rn).index (← off))
       | _, _ => none

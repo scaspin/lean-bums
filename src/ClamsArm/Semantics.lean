@@ -190,6 +190,8 @@ inductive Havocs : Instr → State → State → Prop
       Havocs (.vecCompute text) s { s with v, pc := s.pc + 1 }
   | toGpr {s : State} (rd : Nat) (text : String) (x : BitVec 64) :
       Havocs (.vecToGpr rd text) s (s.writeX rd x).next
+  | sysRead {s : State} (rd : Nat) (text : String) (x : BitVec 64) (f : Flags) :
+      Havocs (.sysRead rd text) s { s.writeX rd x with flags := f }.next
 
 def pageSize : Nat := 4096
 
@@ -372,6 +374,8 @@ def exec (i : Instr) (s : State) : Option (State × List Clams.Contract.Access) 
       chunkAccesses .write e.address (accessSp s after) cs)
   | .addSpReg rd rm amount =>
     some ((s.writeXorSp rd (s.readXorSp 31 + s.offsetValue (.reg rm amount))).next, [])
+  | .subSpReg rd rm amount =>
+    some ((s.writeXorSp rd (s.readXorSp 31 - s.offsetValue (.reg rm amount))).next, [])
   | .branch target => some ({ s with pc := target }, [])
   | .branchCond cond target =>
     some ({ s with pc := if conditionHolds s.flags cond then target else s.pc + 1 }, [])
@@ -385,6 +389,8 @@ def exec (i : Instr) (s : State) : Option (State × List Clams.Contract.Access) 
     some ({ s.writeX 30 (s.returnAddress (s.pc + 1)) with pc := target }, [])
   | .adrp rd dataOffset =>
     some ((s.writeX rd (pageOf (s.dataBase + BitVec.ofInt 64 dataOffset))).next, [])
+  | .adr rd dataOffset =>
+    some ((s.writeX rd (s.dataBase + BitVec.ofInt 64 dataOffset)).next, [])
   | .addPageOffset rd rn dataOffset =>
     let offset := pageOffsetOf (s.dataBase + BitVec.ofInt 64 dataOffset)
     some ((s.writeXorSp rd (s.readXorSp rn + offset)).next, [])
@@ -393,6 +399,6 @@ def exec (i : Instr) (s : State) : Option (State × List Clams.Contract.Access) 
     | some target => some ({ s with pc := target }, [])
     | none => none
   | .nop => some (s.next, [])
-  | .unknown _ | .vecCompute _ | .vecToGpr _ _ => none
+  | .unknown _ | .vecCompute _ | .vecToGpr _ _ | .sysRead _ _ => none
 
 end ClamsArm

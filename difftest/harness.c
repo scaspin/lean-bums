@@ -33,7 +33,8 @@ struct function {
 #elif defined(SUITE_V)
 #define FUNCTIONS(X) \
     X(vec_memory_shapes, "vecmem", 2, 512, 512, 0, 0, 0, 0) \
-    X(vec_struct_shapes, "vecmem", 2, 512, 512, 0, 0, 0, 0)
+    X(vec_struct_shapes, "vecmem", 2, 512, 512, 0, 0, 0, 0) \
+    X(vec_replicate_shapes, "vecmem", 2, 512, 512, 0, 0, 0, 0)
 #elif defined(SUITE_B)
 #define FUNCTIONS(X) \
     X(bn_add_words, "bn-armv8", 3, 256, 256, 256, 1, 32, 1) \
