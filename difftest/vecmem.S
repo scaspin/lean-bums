@@ -40,3 +40,39 @@ _vec_memory_shapes:
 	st1	{v29.2s}, [x9], #8
 	str	b20, [x9, #12]
 	ret
+
+.globl _vec_struct_shapes
+.p2align 2
+_vec_struct_shapes:
+	ld1	{v0.16b - v3.16b}, [x0], #64
+	ld1	{v4.16b - v7.16b}, [x0]
+	sub	x0, x0, #64
+	ld3	{v0.8b, v1.8b, v2.8b}, [x0], #24
+	st1	{v0.16b - v2.16b}, [x1], #48
+	ld3	{v4.16b, v5.16b, v6.16b}, [x0], #48
+	st1	{v4.16b - v6.16b}, [x1], #48
+	ld2	{v16.8h, v17.8h}, [x0]
+	st1	{v16.16b, v17.16b}, [x1], #32
+	ld4	{v20.4s, v21.4s, v22.4s, v23.4s}, [x0], #64
+	st1	{v20.16b - v23.16b}, [x1], #64
+	st3	{v20.8b, v21.8b, v22.8b}, [x1], #24
+	st3	{v4.16b, v5.16b, v6.16b}, [x1], #48
+	st2	{v16.4s, v17.4s}, [x1], #32
+	st4	{v0.2d, v1.2d, v2.2d, v3.2d}, [x1], #64
+	ld1	{v8.s}[2], [x0]
+	ld1	{v8.b}[15], [x0]
+	ld1	{v8.d}[0], [x0]
+	ld1	{v8.h}[3], [x0]
+	st1	{v8.16b}, [x1], #16
+	st1	{v8.s}[1], [x1]
+	add	x4, x1, #4
+	st1	{v8.b}[9], [x4]
+	mov	x3, #8
+	st1	{v8.d}[1], [x1], x3
+	st1	{v8.h}[7], [x1]
+	ldrb	w3, [x0, #5]
+	add	x4, sp, x3
+	add	x5, sp, x3, lsl #2
+	sub	x4, x5, x4
+	str	x4, [x1, #16]
+	ret

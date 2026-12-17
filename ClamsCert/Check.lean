@@ -32,15 +32,21 @@ def AState.readX (σ : AState) (n : Nat) : Option Lin :=
 def AState.readXorSp (σ : AState) (n : Nat) : Option Lin :=
   if n = 31 then σ.sp else if n < 31 then σ.regs n else none
 
+def wrapConst (c : Int) : Int :=
+  let r := c % wordModulus
+  if 2 ^ 63 ≤ r then r - wordModulus else r
+
+def Lin.wrap (l : Lin) : Lin := ⟨wrapConst l.const, l.terms⟩
+
 def AState.writeX (σ : AState) (n : Nat) (v : Option Lin) : AState :=
   if n = 31 then σ
-  else { σ with regs := fun k => if k = n then v else σ.regs k,
+  else { σ with regs := fun k => if k = n then v.map Lin.wrap else σ.regs k,
                 bound := fun k => if k = n then none else σ.bound k,
                 low := fun k => if k = n then none else σ.low k }
 
 def AState.writeXorSp (σ : AState) (n : Nat) (v : Option Lin) : AState :=
-  if n = 31 then { σ with sp := v }
-  else { σ with regs := fun k => if k = n then v else σ.regs k,
+  if n = 31 then { σ with sp := v.map Lin.wrap }
+  else { σ with regs := fun k => if k = n then v.map Lin.wrap else σ.regs k,
                 bound := fun k => if k = n then none else σ.bound k,
                 low := fun k => if k = n then none else σ.low k }
 
@@ -71,13 +77,16 @@ def AState.write32 (σ : AState) (n : Nat) : Option Lin → AState
   | none => σ.writeX n none
   | some l =>
     let σ' := σ.writeX n (if σ.below (2 ^ 32) l then some l else none)
-    if n < 31 then { σ' with low := fun k => if k = n then some l else σ'.low k } else σ'
+    if n < 31 then
+      { σ' with low := fun k => if k = n then some l else σ'.low k,
+                bound := fun k => if k = n then some (2 ^ 32 - 1) else σ'.bound k }
+    else σ'
 
 def AState.promote (σ : AState) : AState :=
   let found := (List.range 31).filterMap fun k =>
-    match σ.regs k, σ.low k with
-    | none, some l => if σ.below (2 ^ 32) l then some (k, l) else none
-    | _, _ => none
+    match σ.regs k, σ.low k, σ.bound k with
+    | none, some l, some c => if decide (c < 2 ^ 32) && σ.below (2 ^ 32) l then some (k, l) else none
+    | _, _, _ => none
   if found.isEmpty then σ
   else { σ with regs := fun k => match found.find? (·.1 = k) with
     | some q => some q.2
@@ -87,6 +96,8 @@ structure Setup where
   contract : Contract
   reserve : Nat
   dataSize : Nat
+  image : List UInt8
+  dataAlign : Nat
 
 def termLin : Term → Option Lin
   | .imm n => some (Lin.ofConst n)
@@ -171,15 +182,41 @@ def Setup.stackFits (setup : Setup) (addr : Lin) (width : Nat) (spBefore spAfter
     decide (min before after - setup.contract.redZone ≤ offset)
   | _, _, _ => false
 
+@[irreducible] def Setup.stackRangeFits (setup : Setup) (facts : List Lin) (addr : Lin) (width : Nat)
+    (spBefore spAfter : Option Lin) : Bool :=
+  let d := (addr.sub (Lin.atom .entrySp)).norm
+  match spBefore.bind (·.offsetFrom .entrySp), spAfter.bind (·.offsetFrom .entrySp) with
+  | some before, some after =>
+    decide (addr.norm.coeff .entrySp = 1) &&
+    entails facts (d.addConst setup.reserve) &&
+    entails facts ((Lin.ofConst (setup.contract.stackArgumentBytes - width)).sub d) &&
+    decide (before ≤ 0) && decide (after ≤ 0) &&
+    decide (-(setup.reserve : Int) ≤ before) && decide (-(setup.reserve : Int) ≤ after) &&
+    entails facts (d.addConst (setup.contract.redZone - min before after))
+  | _, _ => false
+
 def Setup.dataFits (setup : Setup) (kind : AccessKind) (addr : Lin) (width : Nat) : Bool :=
   RegionKind.read.permits kind &&
   match addr.offsetFrom .dataBase with
   | some offset => decide (0 ≤ offset) && decide (offset + width ≤ setup.dataSize)
   | none => false
 
+def imageWord (image : List UInt8) (offset : Nat) : Nat → Nat
+  | 0 => 0
+  | k + 1 => (image.getD offset 0).toNat + 256 * imageWord image (offset + 1) k
+
+def Setup.imageAt (setup : Setup) (addr : Lin) (bytes : Nat) : Option Lin :=
+  match addr.offsetFrom .dataBase with
+  | some offset =>
+    if 0 ≤ offset ∧ offset + bytes ≤ setup.image.length then
+      some (Lin.ofConst (imageWord setup.image offset.toNat bytes))
+    else none
+  | none => none
+
 def Setup.accessOk (setup : Setup) (facts : List Lin) (kind : AccessKind) (addr : Lin)
     (width : Nat) (spBefore spAfter : Option Lin) : Bool :=
-  setup.stackFits addr width spBefore spAfter ||
+  (setup.stackFits addr width spBefore spAfter ||
+    setup.stackRangeFits facts addr width spBefore spAfter) ||
   setup.contract.regions.any (regionFits facts kind addr width) ||
   setup.dataFits kind addr width
 
@@ -223,13 +260,30 @@ def freshSlot (reserve : Nat) (offset : Int) (width : Nat) : Option Lin → List
     if width = 8 ∧ -(reserve : Int) ≤ offset ∧ offset + 8 ≤ 0 then [(offset, v)] else []
   | none => []
 
-def AState.afterStore (σ : AState) (reserve : Nat) (addr : Lin) (width : Nat)
+def inRegion (facts : List Lin) (r : Region) (addr : Lin) (width : Nat) : Bool :=
+  match termLin r.length with
+  | some len =>
+    let offset := addr.sub (Lin.atom (.sym r.name))
+    entails facts offset && entails facts ((len.sub offset).addConst (-(width : Int)))
+  | none => false
+
+def Setup.keepsCell (setup : Setup) (facts : List Lin) (addr : Lin) (width : Nat) (c : MemCell) :
+    Bool :=
+  decide (0 < width) && decide (0 < c.width) &&
+  setup.contract.regions.any fun r =>
+    r.kind != .read && inRegion facts r addr width &&
+    (entails facts ((c.addr.sub addr).addConst (-(width : Int))) ||
+     entails facts ((addr.sub c.addr).addConst (-(c.width : Int))) ||
+     setup.contract.regions.any fun s => s.name != r.name && inRegion facts s c.addr c.width)
+
+def AState.afterStore (σ : AState) (setup : Setup) (addr : Lin) (width : Nat)
     (value : Option Lin) : AState :=
+  let kept := σ.cells.filter (setup.keepsCell σ.facts addr width)
   match addr.offsetFrom .entrySp with
-  | none => { σ with cells := [] }
+  | none => if addr.norm.coeff .entrySp = 0 then { σ with cells := kept } else { σ with cells := kept, slots := [] }
   | some offset =>
-    { σ with slots := freshSlot reserve offset width value ++ forgetOverlapping σ.slots offset width,
-             cells := if -(reserve : Int) ≤ offset ∧ offset + width ≤ 0 then σ.cells else [] }
+    { σ with slots := freshSlot setup.reserve offset width value ++ forgetOverlapping σ.slots offset width,
+             cells := if -(setup.reserve : Int) ≤ offset ∧ offset + width ≤ 0 then σ.cells else [] }
 
 def AState.loaded (σ : AState) (addr : Lin) (width : Nat) : Option Lin :=
   if width = 8 then
@@ -248,6 +302,32 @@ def AState.loadCell (σ : AState) (rt : Nat) (addr : Lin) (width : Nat) : AState
     else σ.writeX rt (if σ.below (2 ^ (8 * width)) v then some v else none)
   | none => σ.writeX rt none
 
+def Lin.divExact (l : Lin) (c : Int) : Option Lin :=
+  if c ≠ 0 && l.const % c == 0 && l.terms.all (fun q => q.2 % c == 0) then
+    some ⟨l.const / c, l.terms.map fun q => (q.1, q.2 / c)⟩
+  else none
+
+def rangedAtom (σ : AState) (n : Nat) : Option Atom :=
+  match σ.readX n with
+  | some l =>
+    match l.asAtom? with
+    | some a => if σ.inRange l then some a else none
+    | none => none
+  | none => none
+
+def lsrValue (σ : AState) (m amount : Nat) : Option Lin :=
+  match σ.readX m with
+  | some l =>
+    if σ.inRange l then
+      match l.norm.constant? with
+      | some c => some (Lin.ofConst (c / 2 ^ amount))
+      | none =>
+        match l.norm.divExact (2 ^ amount) with
+        | some q => some q
+        | none => l.asAtom?.map fun a => Lin.atom (.quot a (2 ^ amount))
+    else none
+  | none => none
+
 def precise (op : AddSubOp) (left right : Lin) : Lin :=
   match op with
   | .add => left.add right
@@ -262,6 +342,10 @@ def symAddSub (σ : AState) (op : AddSubOp) (w : Width) (rn : Nat) (operand : Op
       match σ.readX rn, σ.readX m with
       | some l, some r => some (precise op l (r.scale (2 ^ amount)))
       | _, _ => none
+    else if shift = .lsr ∧ 0 < amount ∧ amount < 64 then
+      match σ.readX rn, lsrValue σ m amount with
+      | some l, some r => some (precise op l r)
+      | _, _ => none
     else none
   | .w32, .imm v => if rn = 31 then none else (σ.read32 rn).map fun l => precise op l (Lin.ofConst v)
   | .w32, .reg m shift amount =>
@@ -271,12 +355,62 @@ def symAddSub (σ : AState) (op : AddSubOp) (w : Width) (rn : Nat) (operand : Op
       | _, _ => none
     else none
 
-def rangedAtom (σ : AState) (n : Nat) : Option Atom :=
-  match σ.readX n with
+def alignFact (k : Nat) : Lin := ((Lin.atom (.quot .dataBase (2 ^ k))).scale (2 ^ k : Nat)).sub (Lin.atom .dataBase)
+
+def alignFacts (k : Nat) : List Lin := if k = 0 then [] else [alignFact k]
+
+def dataFacts (size : Nat) : List Lin :=
+  if size = 0 then [] else [Lin.atom .dataBase, (Lin.ofConst (wordModulus - 1 - size)).sub (Lin.atom .dataBase)]
+
+def alignedAnd (σ : AState) (rn mask : Nat) : Option Lin :=
+  match σ.readX rn with
   | some l =>
-    match l.asAtom? with
-    | some a => if σ.inRange l then some a else none
-    | none => none
+    if σ.inRange l then
+      match l.norm with
+      | ⟨c, [(.dataBase, 1)]⟩ =>
+        match (List.range 65).find? (fun k => mask / 2 ^ k == 2 ^ (64 - k) - 1 && entails σ.facts (alignFact k)) with
+        | some k => some (Lin.atomPlus .dataBase (c - c % 2 ^ k + ((c % 2 ^ k).toNat &&& mask % 2 ^ k : Nat)))
+        | none => none
+      | _ => none
+    else none
+  | none => none
+
+def alignedXor (σ : AState) (rn v : Nat) : Option Lin :=
+  match σ.readX rn with
+  | some l =>
+    if σ.inRange l then
+      match l.norm with
+      | ⟨c, [(.dataBase, 1)]⟩ =>
+        match (List.range 65).find? (fun k => decide (v < 2 ^ k) && entails σ.facts (alignFact k)) with
+        | some k => some (Lin.atomPlus .dataBase (c - c % 2 ^ k + ((c % 2 ^ k).toNat ^^^ v : Nat)))
+        | none => none
+      | _ => none
+    else none
+  | none => none
+
+def highMask (σ : AState) (rn k : Nat) : Option Lin :=
+  match σ.readX rn with
+  | some l =>
+    if σ.inRange l then
+      match l.norm with
+      | ⟨c, [(a, 1)]⟩ =>
+        if c % 2 ^ k = 0 then some (((Lin.atom (.quot a (2 ^ k))).scale (2 ^ k : Nat)).addConst c)
+        else some ((Lin.atom (.quotOff a c (2 ^ k))).scale (2 ^ k : Nat))
+      | _ => none
+    else none
+  | none => none
+
+def bitValue (σ : AState) (rn j : Nat) : Option Lin :=
+  (rangedAtom σ rn).map fun a =>
+    ((Lin.atom (.quot a (2 ^ j))).scale (2 ^ j : Nat)).sub
+      ((Lin.atom (.quot a (2 ^ (j + 1)))).scale (2 ^ (j + 1) : Nat))
+
+def eorConst (σ : AState) (rn v : Nat) : Option Lin :=
+  match σ.readX rn with
+  | some l =>
+    match l.norm.constant? with
+    | some c => if 0 ≤ c ∧ c < 2 ^ 64 ∧ v < 2 ^ 64 then some (Lin.ofConst ((c.toNat ^^^ v : Nat) : Int)) else none
+    | none => alignedXor σ rn v
   | none => none
 
 def symLogical (σ : AState) (op : LogicalOp) (setFlags : Bool) (w : Width) (rn : Nat)
@@ -285,12 +419,23 @@ def symLogical (σ : AState) (op : LogicalOp) (setFlags : Bool) (w : Width) (rn 
   | .orr, .reg m shift amount =>
     if setFlags then none
     else match w with
-      | .w32 => if rn = 31 ∧ shift = .lsl ∧ amount = 0 then σ.read32 m else none
+      | .w32 =>
+        if rn = 31 ∧ shift = .lsl ∧ amount = 0 then σ.read32 m
+        else if rn = 31 ∧ shift = .lsl ∧ amount < 32 then (σ.read32 m).map (·.scale (2 ^ amount : Nat))
+        else if rn = 31 ∧ shift = .lsr ∧ 0 < amount ∧ amount < 32 then
+          match σ.readX m with
+          | some l => if σ.below (2 ^ 32) l then lsrValue σ m amount else none
+          | none => none
+        else none
       | .w64 =>
         if rn = 31 ∧ shift = .lsl ∧ amount = 0 then σ.readX m
         else if rn = 31 ∧ shift = .lsr ∧ 0 < amount ∧ amount < 64 then
-          (rangedAtom σ m).map fun a => Lin.atom (.quot a (2 ^ amount))
+          lsrValue σ m amount
         else none
+  | .eor, .imm v =>
+    match w with
+    | .w64 => eorConst σ rn v
+    | .w32 => none
   | .eor, .reg m shift amount =>
     if setFlags = false ∧ shift = .lsl ∧ amount = 0 ∧ rn = m then some (Lin.ofConst 0) else none
   | .and, .imm mask =>
@@ -298,13 +443,21 @@ def symLogical (σ : AState) (op : LogicalOp) (setFlags : Bool) (w : Width) (rn 
     | some k =>
       (rangedAtom σ rn).map fun a =>
         (Lin.atom a).sub ((Lin.atom (.quot a (2 ^ k))).scale (2 ^ k : Nat))
-    | none => none
+    | none =>
+      match w, (List.range 64).find? (fun k => mask + 2 ^ k = 2 ^ 64) with
+      | .w64, some k => highMask σ rn k
+      | .w64, none =>
+        match (List.range 64).find? (fun j => 2 ^ j = mask) with
+        | some j => bitValue σ rn j
+        | none => alignedAnd σ rn mask
+      | _, _ => none
   | _, _ => none
 
 def trackedCmp (σ : AState) (op : AddSubOp) (w : Width) (rn : Nat) (operand : Operand) :
     Option Tracked :=
   match op, w, operand with
   | .sub, .w64, .imm v => (σ.readXorSp rn).map fun l => .sub .w64 l (Lin.ofConst v)
+  | .add, .w64, .imm v => (σ.readXorSp rn).map fun l => .test .w64 (l.addConst v)
   | .sub, .w64, .reg m shift amount =>
     if shift = .lsl ∧ amount = 0 then
       match σ.readX rn, σ.readX m with
@@ -369,10 +522,16 @@ def symStep (setup : Setup) (i : Instr) (σ : AState) : Option AState :=
     if !writebackOverlaps a rt && setup.accessOk? σ.facts .read e.address bytes σ.sp after.sp then
       some (match signed, w, e.address with
         | false, .w64, some addr =>
-          match σ.loaded addr bytes with
-          | some v => after.writeX rt (some v)
-          | none => after.loadCell rt addr bytes
-        | false, .w32, some addr => if bytes ≤ 4 then after.loadCell rt addr bytes else after.writeX rt none
+          match setup.imageAt addr bytes, σ.loaded addr bytes with
+          | some v, _ => if bytes ≤ 8 then after.writeX rt (some v) else after.writeX rt none
+          | none, some v => after.writeX rt (some v)
+          | none, none => after.loadCell rt addr bytes
+        | false, .w32, some addr =>
+          if bytes ≤ 4 then
+            match setup.imageAt addr bytes with
+            | some v => after.writeX rt (some v)
+            | none => after.loadCell rt addr bytes
+          else after.writeX rt none
         | _, _, _ => after.writeX rt none)
     else none
   | .store bytes rt a =>
@@ -381,7 +540,7 @@ def symStep (setup : Setup) (i : Instr) (σ : AState) : Option AState :=
     match e.address with
     | some addr =>
       if !writebackOverlaps a rt && setup.accessOk σ.facts .write addr bytes σ.sp after.sp then
-        some (after.afterStore setup.reserve addr bytes (σ.readX rt))
+        some (after.afterStore setup addr bytes (σ.readX rt))
       else none
     | none => none
   | .loadPair w rt rt2 a =>
@@ -409,8 +568,8 @@ def symStep (setup : Setup) (i : Instr) (σ : AState) : Option AState :=
       if !writebackOverlaps a rt && !writebackOverlaps a rt2 &&
           setup.accessOk σ.facts .write addr w.bytes σ.sp after.sp &&
           setup.accessOk σ.facts .write (addr.addConst w.bytes) w.bytes σ.sp after.sp then
-        let stored := after.afterStore setup.reserve addr w.bytes (σ.readX rt)
-        some (stored.afterStore setup.reserve (addr.addConst w.bytes) w.bytes (σ.readX rt2))
+        let stored := after.afterStore setup addr w.bytes (σ.readX rt)
+        some (stored.afterStore setup (addr.addConst w.bytes) w.bytes (σ.readX rt2))
       else none
     | none => none
   | .vecLoad regs bytes a =>
@@ -431,9 +590,30 @@ def symStep (setup : Setup) (i : Instr) (σ : AState) : Option AState :=
       if (vecChunks regs bytes).all fun c =>
           setup.accessOk σ.facts .write (addr.addConst c.offset) c.width σ.sp after.sp then
         some ((vecChunks regs bytes).foldl
-          (fun σ' c => σ'.afterStore setup.reserve (addr.addConst c.offset) c.width none) after)
+          (fun σ' c => σ'.afterStore setup (addr.addConst c.offset) c.width none) after)
       else none
     | none => none
+  | .vecLoadElems _ cs a =>
+    let e := σ.effective a
+    let after := σ.applyWriteback a e
+    match e.address with
+    | some addr =>
+      if cs.all fun c => setup.accessOk σ.facts .read (addr.addConst c.offset) c.width σ.sp after.sp then
+        some after
+      else none
+    | none => none
+  | .vecStoreElems cs a =>
+    let e := σ.effective a
+    let after := σ.applyWriteback a e
+    match e.address with
+    | some addr =>
+      if cs.all fun c => setup.accessOk σ.facts .write (addr.addConst c.offset) c.width σ.sp after.sp then
+        some (cs.foldl
+          (fun σ' c => σ'.afterStore setup (addr.addConst c.offset) c.width none) after)
+      else none
+    | none => none
+  | .addSpReg rd rm amount =>
+    some (σ.writeXorSp rd (addOpt (σ.readXorSp 31) (σ.offsetLin (.reg rm amount))))
   | .vecCompute _ => some σ
   | .vecToGpr rd _ => some (σ.writeX rd none)
   | .adrp rd offset => some (σ.writeX rd (some (Lin.atom (.dataPage offset))))
@@ -446,13 +626,34 @@ def zeroFacts (l : Lin) : List Lin := [l, l.scale (-1)]
 
 def nonzeroFacts (l : Lin) : List Lin := [l.addConst (-1)]
 
+def negativeFacts (l : Lin) : List Lin := [(l.scale (-1)).addConst (-1)]
+
 def branchFacts (σ : AState) (nonzero : Bool) (w : Width) (rt : Nat) : List Lin × List Lin :=
   match w, σ.readX rt with
   | .w64, some l =>
     if σ.inRange l then
       if nonzero then (nonzeroFacts l, zeroFacts l) else (zeroFacts l, nonzeroFacts l)
+    else if entails σ.facts (l.scale (-1)) && entails σ.facts (l.addConst (wordModulus - 1)) then
+      if nonzero then (negativeFacts l, zeroFacts l) else (zeroFacts l, negativeFacts l)
     else ([], [])
+  | .w32, _ =>
+    match σ.read32 rt with
+    | some l =>
+      if σ.below (2 ^ 32) l then
+        if nonzero then (nonzeroFacts l, zeroFacts l) else (zeroFacts l, nonzeroFacts l)
+      else ([], [])
+    | none => ([], [])
   | _, _ => ([], [])
+
+def testBitFacts (σ : AState) (nonzero : Bool) (rt bit : Nat) : List Lin × List Lin :=
+  match σ.readX rt with
+  | some l =>
+    if σ.inRange l && σ.below (2 ^ (bit + 1)) l then
+      let clear := [(l.scale (-1)).addConst (2 ^ bit - 1)]
+      let set := [l.addConst (-(2 ^ bit))]
+      if nonzero then (set, clear) else (clear, set)
+    else ([], [])
+  | none => ([], [])
 
 def condFacts (σ : AState) (a b : Lin) : Cond → List Lin
   | .eq => [a.sub b, b.sub a]
@@ -481,7 +682,10 @@ def halfOf : Width → Int
 
 def subFacts (σ : AState) (w : Width) (a b : Lin) (c : Cond) : List Lin :=
   match unsignedAs c with
-  | some u => if σ.below (halfOf w) a && σ.below (halfOf w) b then condFacts σ a b u else []
+  | some u =>
+    if σ.below (halfOf w) a && σ.below (halfOf w) b then condFacts σ a b u
+    else if c = .lt || c = .gt then condFacts σ a b .ne
+    else []
   | none => condFacts σ a b c
 
 def testFacts (r : Lin) : Cond → List Lin
@@ -489,12 +693,16 @@ def testFacts (r : Lin) : Cond → List Lin
   | .ne => [r.addConst (-1)]
   | _ => []
 
+def wrapFacts (σ : AState) (a b : Lin) : Cond → List Lin
+  | .ne => if entails σ.facts (a.sub b) then [(a.sub b).addConst (-1)] else []
+  | _ => []
+
 def cmpBranchFacts (σ : AState) (c : Cond) : List Lin × List Lin :=
   match σ.cmp with
   | some (.sub w a b) =>
     if σ.inWidth w a && σ.inWidth w b then
       (subFacts σ w a b c, subFacts σ w a b (oppositeCond c))
-    else ([], [])
+    else (wrapFacts σ a b c, wrapFacts σ a b (oppositeCond c))
   | some (.test w r) =>
     if σ.inWidth w r then (testFacts r c, testFacts r (oppositeCond c)) else ([], [])
   | none => ([], [])
@@ -515,6 +723,19 @@ def successors (σ : AState) (fs : List Lin × List Lin) (target next : Nat) : L
     | some τ => [(τ, next)]
     | none => [])
 
+def maskValues (mask : Nat) : List Nat :=
+  (List.range (mask + 1)).filter fun v => v &&& mask = v
+
+def singleBit (mask : Nat) : Bool := (List.range 8).any fun j => 2 ^ j == mask
+
+def bitFacts (σ : AState) (rn mask v : Nat) : List Lin :=
+  match (List.range 64).find? (fun j => 2 ^ j = mask) with
+  | some j =>
+    match bitValue σ rn j with
+    | some l => [l.addConst (-(v : Int)), (l.scale (-1)).addConst v]
+    | none => []
+  | none => []
+
 def astep (setup : Setup) (i : Instr) (σ : AState) (pc : Nat) : Option (List (AState × Nat)) :=
   match i with
   | .branch target => some [(σ, target)]
@@ -522,8 +743,20 @@ def astep (setup : Setup) (i : Instr) (σ : AState) (pc : Nat) : Option (List (A
     some (successors σ (cmpBranchFacts σ c) target (pc + 1))
   | .compareBranch nonzero w rt target =>
     some (successors σ (branchFacts σ nonzero w rt) target (pc + 1))
-  | .testBranch _ _ _ target => some [(σ, target), (σ, pc + 1)]
+  | .testBranch nonzero rt bit target =>
+    some (successors σ (testBitFacts σ nonzero rt bit) target (pc + 1))
   | .call target => some [(σ.writeX 30 (some (Lin.atomPlus .codeBase (4 * (pc + 1)))), target)]
+  | .logical .and false .w64 rd rn (.imm mask) =>
+    if ((symLogical σ .and false .w64 rn (.imm mask)).isNone || singleBit mask) && rd != 31 && decide (mask < 256) &&
+        decide ((maskValues mask).length ≤ 16) then
+      some ((maskValues mask).map fun (v : Nat) =>
+        ((σ.writeX rd (some (Lin.ofConst (v : Int)))).assume (bitFacts σ rn mask v), pc + 1))
+    else (symStep setup i σ).map fun σ' => [(σ', pc + 1)]
+  | .condSel .csel .w64 rd rn rm c =>
+    let fs := cmpBranchFacts σ c
+    if fs.1.isEmpty || fs.2.isEmpty then (symStep setup i σ).map fun σ' => [(σ', pc + 1)]
+    else
+      some ((successors σ fs rn rm).map fun (τ, src) => (τ.writeX rd (τ.readX src), pc + 1))
   | _ => (symStep setup i σ).map fun σ' => [(σ', pc + 1)]
 
 structure Inv where
@@ -532,6 +765,8 @@ structure Inv where
   slots : List (Int × Lin)
   pivots : List Nat
   facts : List Lin
+  lows : List (Nat × Lin)
+  cells : List MemCell
   deriving DecidableEq, Repr
 
 def Inv.toState (inv : Inv) : AState where
@@ -541,20 +776,47 @@ def Inv.toState (inv : Inv) : AState where
   facts := inv.facts
   cmp := none
   bound _ := none
-  low _ := none
-  cells := []
+  low k := (inv.lows.find? (·.1 = k)).map (·.2)
+  cells := inv.cells
 
-def Lin.divExact (l : Lin) (c : Int) : Option Lin :=
-  if c ≠ 0 && l.const % c == 0 && l.terms.all (fun q => q.2 % c == 0) then
-    some ⟨l.const / c, l.terms.map fun q => (q.1, q.2 / c)⟩
-  else none
+def solveFrom (target l : Lin) (j : Nat) : Option Lin :=
+  let c := l.norm.coeff (.var j)
+  (target.sub (l.sub ((Lin.atom (.var j)).scale c))).norm.divExact c
+
+def slotPivotOffset (r : Nat) : Int := -((r - 32 : Nat) : Int)
+
+def pinnedConst (facts : List Lin) (a : Atom) : Option Int :=
+  facts.findSome? fun f =>
+    match f.norm.terms with
+    | [(b, k)] =>
+      if b = a && (k = 1 || k = -1) then
+        let c := -f.norm.const * k
+        if entails facts ((Lin.atom a).addConst (-c)) && entails facts ((Lin.atom a).scale (-1) |>.addConst c)
+        then some c else none
+      else none
+    | _ => none
+
+def AState.solveTarget (σ : AState) (target l : Lin) (j : Nat) : Option Lin :=
+  match solveFrom target l j with
+  | some v => some v
+  | none =>
+    let pinned := target.terms.foldl (fun (acc : Lin) (a, k) =>
+      match a with
+      | .var _ => match pinnedConst σ.facts a with
+        | some c => (acc.sub ((Lin.atom a).scale k)).addConst (c * k)
+        | none => acc
+      | _ => acc) target
+    solveFrom pinned.norm l j
 
 def solvePivot (σ : AState) (inv : Inv) (r j : Nat) : Option Lin :=
   if r < 31 then
     match σ.regs r, (inv.regs.find? (·.1 = r)).map (·.2) with
-    | some target, some l =>
-      let c := l.norm.coeff (.var j)
-      (target.sub (l.sub ((Lin.atom (.var j)).scale c))).norm.divExact c
+    | some target, some l => σ.solveTarget target l j
+    | _, _ => none
+  else if 32 ≤ r then
+    let o := slotPivotOffset r
+    match (σ.slots.find? (·.1 = o)).map (·.2), (inv.slots.find? (·.1 = o)).map (·.2) with
+    | some target, some l => σ.solveTarget target l j
     | _, _ => none
   else none
 
@@ -566,25 +828,34 @@ def agrees (inst : List Lin) (l : Lin) (m : Option Lin) : Bool :=
   | some l', some m' => l'.eqv m'
   | _, _ => false
 
+def agreesIn (facts : List Lin) (inst : List Lin) (l : Lin) (m : Option Lin) : Bool :=
+  match l.subst inst, m with
+  | some l', some m' => l'.eqv m' || (entails facts (l'.sub m') && entails facts (m'.sub l'))
+  | _, _ => false
+
 def subsumes (σ : AState) (inv : Inv) : Bool :=
   match instOf σ inv with
   | none => false
   | some inst =>
     (List.range 31).all (fun k => match inv.toState.regs k with
-      | some l => agrees inst l (σ.regs k)
+      | some l => agreesIn σ.facts inst l (σ.regs k)
       | none => true) &&
     (match inv.sp with
-      | some l => agrees inst l σ.sp
+      | some l => agreesIn σ.facts inst l σ.sp
       | none => true) &&
     inv.slots.all (fun q => match q.2.subst inst with
       | some l' => σ.slots.any fun p => p.1 == q.1 && l'.eqv p.2
       | none => false) &&
     inv.facts.all (fun f => match f.subst inst with
       | some f' => entails σ.facts f'
-      | none => false)
+      | none => false) &&
+    inv.lows.all (fun q => decide (q.1 < 31) && agreesIn σ.facts inst q.2 (σ.read32 q.1)) &&
+    inv.cells.all (fun c => match c.addr.subst inst, c.value.subst inst with
+      | some a, some v => σ.cells.any fun d => d.width == c.width && d.addr.eqv a && d.value.eqv v
+      | _, _ => false)
 
-def cutAt (cuts : List (Nat × Inv)) (pc : Nat) : Option Inv :=
-  (cuts.find? (·.1 = pc)).map (·.2)
+def cutsAt (cuts : List (Nat × Inv)) (pc : Nat) : List Inv :=
+  (cuts.filter (·.1 = pc)).map (·.2)
 
 def seenAs (view : ReturnView) (v : Int) : Option Int :=
   match view with
@@ -603,7 +874,15 @@ def x0Within (σ : AState) (view : ReturnView) (lo hi : Int) : Bool :=
       match seenAs view c with
       | some v => decide (lo ≤ v) && decide (v ≤ hi)
       | none => false
-    | none => false)
+    | none => false) ||
+  (match σ.regs 0, view with
+    | some l, .whole =>
+      decide (0 ≤ lo) && decide (hi < wordModulus) &&
+        entails σ.facts (l.addConst (-lo)) && entails σ.facts ((Lin.ofConst hi).sub l)
+    | some l, .unsigned bits =>
+      decide (0 ≤ lo) && decide (hi < wordModulus) && decide (hi < 2 ^ bits) &&
+        entails σ.facts (l.addConst (-lo)) && entails σ.facts ((Lin.ofConst hi).sub l)
+    | _, _ => false)
 
 def returnConditionOk (σ : AState) (r : ReturnCondition) : Bool :=
   r.allowed.any fun bounds =>
@@ -633,9 +912,9 @@ def walk (setup : Setup) (p : Program) (cuts : List (Nat × Inv)) :
     Nat → Bool → AState → Nat → Bool
   | 0, _, _, _ => false
   | fuel + 1, start, σ, pc =>
-    match (if start then none else cutAt cuts pc) with
-    | some inv => subsumes σ inv
-    | none =>
+    match (if start then [] else cutsAt cuts pc) with
+    | inv :: rest => (inv :: rest).any (subsumes σ ·)
+    | [] =>
       match p[pc]? with
       | none => false
       | some i =>
@@ -670,19 +949,21 @@ def initialCells (c : Contract) : List MemCell :=
       | none => none
     | _, _ => none
 
-def initial (c : Contract) : AState where
-  regs k := if k < 31 then some (entryValue c k) else none
+def initial (setup : Setup) : AState where
+  regs k := if k < 31 then some (entryValue setup.contract k) else none
   sp := some (Lin.atom .entrySp)
   slots := []
-  facts := contractFacts c
+  facts := alignFacts setup.dataAlign ++ dataFacts setup.dataSize ++ contractFacts setup.contract
   cmp := none
   bound _ := none
   low _ := none
-  cells := initialCells c
+  cells := initialCells setup.contract
+
+def walkFuel (p : Program) : Nat := 4 * p.size + 1
 
 def check (setup : Setup) (p : Program) (entry : Nat) (cuts : List (Nat × Inv)) : Bool :=
   decide (setup.contract.isa = .aarch64) && setup.contract.pointerElements.isEmpty &&
-  walk setup p cuts (p.size + 1) false (initial setup.contract) entry &&
-  cuts.all fun q => walk setup p cuts (p.size + 1) true q.2.toState q.1
+  walk setup p cuts (walkFuel p) false (initial setup) entry &&
+  cuts.all fun q => walk setup p cuts (walkFuel p) true q.2.toState q.1
 
 end ClamsCert

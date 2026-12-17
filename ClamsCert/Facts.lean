@@ -41,6 +41,11 @@ def quotFacts : Atom → List Lin
       [(Lin.atom a).sub ((Lin.atom (.quot a d)).scale d),
        (((Lin.atom (.quot a d)).scale d).addConst (d - 1)).sub (Lin.atom a)]
     else []
+  | .quotOff a c d =>
+    if 0 < d then
+      [((Lin.atom a).addConst c).sub ((Lin.atom (.quotOff a c d)).scale d),
+       (((Lin.atom (.quotOff a c d)).scale d).addConst (d - 1)).sub ((Lin.atom a).addConst c)]
+    else []
   | _ => []
 
 def contradicts (f : Lin) : Bool :=
@@ -53,12 +58,43 @@ def fmLimit : Nat := 256
 def eliminate (atoms : List Atom) (fs : List Lin) : List Lin :=
   atoms.foldl (fun acc a => if acc.length ≤ fmLimit then elimStep a acc else acc) fs
 
+def tightest (fs : List Lin) : List Lin :=
+  (fs.zipIdx.filter fun (f, i) => fs.zipIdx.all fun (g, j) =>
+    g.terms != f.terms || decide (f.const < g.const) || (f.const == g.const && decide (i ≤ j))).map (·.1)
+
+theorem mem_tightest {fs : List Lin} {f : Lin} (h : f ∈ tightest fs) : f ∈ fs := by
+  unfold tightest at h
+  rcases List.mem_map.mp h with ⟨⟨f', i⟩, hf, rfl⟩
+  have hz := (List.mem_filter.mp hf).1
+  rw [List.mem_zipIdx_iff_getElem?] at hz
+  exact List.mem_of_getElem? hz
+
 def entailsByElimination (fs : List Lin) (g : Lin) : Bool :=
   let negated := ((g.scale (-1)).addConst (-1)) :: fs
   let atoms := (negated.flatMap Lin.atoms).eraseDups
-  let start := negated ++ atoms.flatMap quotFacts
+  let start := tightest ((negated ++ atoms.flatMap quotFacts).map Lin.tighten)
   let atoms' := (start.flatMap Lin.atoms).eraseDups
-  (eliminate atoms' start).any contradicts
+  let pinned := fun a => start.any fun f =>
+    f.coeff a = 1 && start.any fun g => g.norm == (f.scale (-1)).norm
+  (eliminate (atoms'.filter pinned ++ atoms'.filter (!pinned ·)) start).any contradicts
+
+def Atom.withBases : Atom → List Atom
+  | .quot a d => .quot a d :: a.withBases
+  | .quotOff a c d => .quotOff a c d :: a.withBases
+  | a => [a]
+
+def Lin.scopeAtoms (l : Lin) : List Atom := l.atoms.flatMap Atom.withBases
+
+def growScope (fs : List Lin) : Nat → List Atom → List Atom
+  | 0, scope => scope
+  | n + 1, scope =>
+    let touching := fs.filter fun f => f.scopeAtoms.any scope.contains
+    let next := (scope ++ touching.flatMap Lin.scopeAtoms).eraseDups
+    if next.length = scope.length then scope else growScope fs n next
+
+def relevantFacts (fs : List Lin) (g : Lin) : List Lin :=
+  let scope := growScope fs 8 g.scopeAtoms.eraseDups
+  fs.filter fun f => f.scopeAtoms.all scope.contains
 
 def entails (fs : List Lin) (g : Lin) : Bool :=
   fs.contains g ||
@@ -68,6 +104,7 @@ def entails (fs : List Lin) (g : Lin) : Bool :=
   fs.any (fun f => match (g.sub f).norm.constant? with
     | some c => decide (0 ≤ c)
     | none => false) ||
+  entailsByElimination (relevantFacts fs g) g ||
   entailsByElimination fs g
 
 theorem Lin.eval_norm (env : Env) (l : Lin) : l.norm.eval env = l.eval env := by
@@ -174,6 +211,19 @@ theorem quotFacts_nonneg (env : Env) (a : Atom) : AllNonneg env (quotFacts a) :=
       · simp only [Lin.eval_sub, Lin.eval_addConst, Lin.eval_scale, Lin.eval_atom, Atom.eval]
         rw [Int.mul_comm]; omega
     · simp [quotFacts, hd] at hf
+  | quotOff b c d =>
+    by_cases hd : 0 < d
+    · simp only [quotFacts, hd, ite_true, List.mem_cons, List.not_mem_nil, or_false] at hf
+      have hdi : (0 : Int) < d := by omega
+      have e1 := Int.mul_ediv_add_emod (b.eval env + c) d
+      have e2 := Int.emod_nonneg (b.eval env + c) (Int.ne_of_gt hdi)
+      have e3 := Int.emod_lt_of_pos (b.eval env + c) hdi
+      rcases hf with rfl | rfl
+      · simp only [Lin.eval_sub, Lin.eval_scale, Lin.eval_atom, Lin.eval_addConst, Atom.eval]
+        rw [Int.mul_comm]; omega
+      · simp only [Lin.eval_sub, Lin.eval_addConst, Lin.eval_scale, Lin.eval_atom, Atom.eval]
+        rw [Int.mul_comm]; omega
+    · simp [quotFacts, hd] at hf
   | _ => simp [quotFacts] at hf
 
 theorem contradicts_false (env : Env) {f : Lin} (hc : contradicts f = true) (h : 0 ≤ f.eval env) :
@@ -195,7 +245,9 @@ theorem entailsByElimination_sound (env : Env) {fs : List Lin} {g : Lin}
   simp only at he
   rcases List.any_eq_true.mp he with ⟨f, hf, hc⟩
   refine contradicts_false env hc (eliminate_nonneg env _ _ ?_ f hf)
-  intro x hx
+  intro y hy
+  rcases List.mem_map.mp (mem_tightest hy) with ⟨x, hx, rfl⟩
+  apply tighten_nonneg
   rcases List.mem_append.mp hx with hx | hx
   · rcases List.mem_cons.mp hx with rfl | hx
     · rw [Lin.eval_addConst, Lin.eval_scale]; omega
@@ -207,7 +259,7 @@ theorem entails_sound (env : Env) {fs : List Lin} {g : Lin} (he : entails fs g =
     (h : AllNonneg env fs) : 0 ≤ g.eval env := by
   unfold entails at he
   simp only [Bool.or_eq_true] at he
-  rcases he with ((hm | hc) | hf) | he
+  rcases he with (((hm | hc) | hf) | hr) | he
   · exact h g (List.mem_of_elem_eq_true hm)
   · split at hc
     · rename_i c hcst
@@ -225,6 +277,7 @@ theorem entails_sound (env : Env) {fs : List Lin} {g : Lin} (he : entails fs g =
       have := h f hfm
       omega
     · cases hc
+  · exact entailsByElimination_sound env hr fun f hf => h f (List.mem_filter.mp hf).1
   · exact entailsByElimination_sound env he h
 
 def Lin.asAtom? (l : Lin) : Option Atom :=
@@ -253,6 +306,10 @@ def substAtom (inst : List Lin) : Atom → Option Lin
     let m ← substAtom inst a
     let b ← m.asAtom?
     pure (Lin.atom (.quot b d))
+  | .quotOff a c d => do
+    let m ← substAtom inst a
+    let b ← m.asAtom?
+    pure (Lin.atom (.quotOff b c d))
   | a => some (Lin.atom a)
 
 def substTerms (inst : List Lin) : List (Atom × Int) → Option Lin
@@ -277,6 +334,14 @@ theorem substAtom_eval (env : Env) (inst : List Lin) :
     simp only [substAtom] at h
     simp [Atom.eval, Env.instantiate, h]
   | quot b d ih =>
+    intro m h
+    simp only [substAtom, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at h
+    obtain ⟨m', hm', b', hb', rfl⟩ := h
+    rw [Lin.eval_atom]
+    simp only [Atom.eval]
+    rw [← Lin.eval_asAtom env hb', ih hm']
+  | quotOff b c d ih =>
     intro m h
     simp only [substAtom, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
       Option.some.injEq] at h

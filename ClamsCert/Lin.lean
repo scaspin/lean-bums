@@ -11,6 +11,7 @@ inductive Atom where
   | dataPage (offset : Int)
   | var (index : Nat)
   | quot (a : Atom) (divisor : Nat)
+  | quotOff (a : Atom) (offset : Int) (divisor : Nat)
   deriving DecidableEq, Repr, Inhabited
 
 structure Env where
@@ -20,6 +21,7 @@ structure Env where
   code : BitVec 64
   data : BitVec 64
   vars : Nat → Int
+  image : List UInt8
 
 def pageBytes : Nat := 4096
 
@@ -32,6 +34,7 @@ def Atom.eval (env : Env) : Atom → Int
   | .dataPage o => ((env.data + BitVec.ofInt 64 o).toNat / pageBytes * pageBytes : Nat)
   | .var j => env.vars j
   | .quot a d => a.eval env / (d : Int)
+  | .quotOff a c d => (a.eval env + c) / (d : Int)
 
 structure Lin where
   const : Int

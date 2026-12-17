@@ -81,6 +81,11 @@ def RowsWellPlaced (p : PointerElements) : Prop :=
   ∀ rowLength, regionLength c θ p.rows = some rowLength →
     ∀ row ∈ rowPointers c θ m p, 0 ≤ row ∧ row + rowLength ≤ wordModulus - 1
 
+def RegionsDisjoint : Prop :=
+  ∀ r ∈ c.regions, ∀ s ∈ c.regions, r.name ≠ s.name → (r.kind ≠ .read ∨ s.kind ≠ .read) →
+    ∀ lr ls, r.length.eval θ = some lr → s.length.eval θ = some ls → 0 < lr → 0 < ls →
+      θ r.name + lr ≤ θ s.name ∨ θ s.name + ls ≤ θ r.name
+
 def Describes : Prop :=
   (∀ r ∈ c.regions, Region.WellPlaced θ r) ∧
   (∀ i ∈ c.invariants, i.Assumed θ) ∧
@@ -92,7 +97,8 @@ def Describes : Prop :=
     m.load (θ e.region + e.index * e.size) e.size = Bits.zext (8 * e.size) (θ e.symbol)) ∧
   (∀ r ∈ c.elementRanges, ElementRange.Holds c θ m r) ∧
   (∀ f ∈ c.indexedFacts, IndexedFact.Holds θ m f) ∧
-  (∀ p ∈ c.pointerElements, RowsWellPlaced c θ m p)
+  (∀ p ∈ c.pointerElements, RowsWellPlaced c θ m p) ∧
+  RegionsDisjoint c θ
 
 structure Extent where
   kind : RegionKind

@@ -60,7 +60,7 @@ partial def tokenize (cs : List Char) (acc : Array Tok) : P (Array Tok) :=
       match value with
       | some v => tokenize rest' (acc.push (.num v))
       | none => throw s!"bad number {text}"
-    else if "+-*()<>".contains c then
+    else if "+-*()<>~".contains c then
       match c, rest with
       | '<', '<' :: rest' => tokenize rest' (acc.push (.sym 'L'))
       | '>', '>' :: rest' => tokenize rest' (acc.push (.sym 'R'))
@@ -89,6 +89,7 @@ partial def atom (ts : List Tok) : P (Int × List Tok) :=
   match ts with
   | .num n :: ts => pure (n, ts)
   | .sym '-' :: ts => do let (v, ts) ← atom ts; pure (-v, ts)
+  | .sym '~' :: ts => do let (v, ts) ← atom ts; pure (-v - 1, ts)
   | .sym '(' :: ts => do
     let (v, ts) ← expr ts
     match ts with
@@ -283,11 +284,68 @@ def vecToGprMnemonics : List String := ["umov", "smov", "mov", "fmov"]
 
 def vecMemory (mnemonic : String) : Option Bool :=
   match mnemonic with
-  | "ldr" | "ldur" | "ldp" | "ld1" => some false
-  | "str" | "stur" | "stp" | "st1" => some true
+  | "ldr" | "ldur" | "ldp" | "ld1" | "ld2" | "ld3" | "ld4" => some false
+  | "str" | "stur" | "stp" | "st1" | "st2" | "st3" | "st4" => some true
   | _ => none
 
+def elemBytes (arrangement : String) : Option Nat :=
+  match arrangement.trimAscii.toString.toLower with
+  | "b" | "16b" | "8b" => some 1
+  | "h" | "8h" | "4h" => some 2
+  | "s" | "4s" | "2s" => some 4
+  | "d" | "2d" | "1d" => some 8
+  | _ => none
+
+def listElemBytes (text : String) : Option Nat :=
+  let body := text.trimAscii.toString.replace "{" "" |>.replace "}" ""
+  match ((body.splitOn ",").head!.splitOn "-").head!.splitOn "." with
+  | [_, arrangement] => elemBytes arrangement
+  | _ => none
+
+def structChunks (regs : List Nat) (regBytes e : Nat) : List Chunk :=
+  (List.range (regBytes / e)).flatMap fun i =>
+    regs.zipIdx.map fun (r, k) => ⟨r, (i * regs.length + k) * e, 8 * e * i, e⟩
+
+def laneChunk (text : String) : Option Chunk :=
+  match text.trimAscii.toString.splitOn "}" with
+  | [reg, lane] =>
+    let reg := reg.replace "{" ""
+    let lane := lane.trimAscii.toString
+    if lane.startsWith "[" && lane.endsWith "]" then
+      (((lane.drop 1).dropEnd 1).toString.toNat?).bind fun index =>
+        match reg.trimAscii.toString.toLower.splitOn "." with
+        | [name, arrangement] =>
+          match name.toList with
+          | 'v' :: digits =>
+            (String.ofList digits).toNat?.bind fun n =>
+              (elemBytes arrangement).bind fun e =>
+                if n < 32 && 8 * e * (index + 1) ≤ 128 then some ⟨n, 0, 8 * e * index, e⟩ else none
+          | _ => none
+        | _ => none
+    else none
+  | _ => none
+
+def elemInstruction (mnemonic : String) (ops : List String) : P (Option Instr) := do
+  match mnemonic, ops with
+  | "ld1", first :: rest | "st1", first :: rest =>
+    match laneChunk first with
+    | some c =>
+      let a ← address rest
+      pure (some (if mnemonic == "st1" then .vecStoreElems [c] a else .vecLoadElems [] [c] a))
+    | none => pure none
+  | "ld2", first :: rest | "ld3", first :: rest | "ld4", first :: rest
+  | "st2", first :: rest | "st3", first :: rest | "st4", first :: rest =>
+    let (regs, regBytes) ← vecList first
+    let some e := listElemBytes first | throw s!"bad arrangement {first}"
+    let count := (mnemonic.drop 2).toString.toNat!
+    unless regs.length == count do throw s!"wrong register count {first}"
+    let cs := structChunks regs regBytes e
+    let a ← address rest
+    pure (some (if mnemonic.startsWith "st" then .vecStoreElems cs a else .vecLoadElems regs cs a))
+  | _, _ => pure none
+
 def vectorInstruction (mnemonic : String) (ops : List String) : P Instr := do
+  if let some i ← elemInstruction mnemonic ops then return i
   match vecMemory mnemonic, ops with
   | some store, first :: rest =>
     let (regs, bytes, rest) ← match mnemonic with
@@ -350,6 +408,12 @@ def instruction (labels : String → Option Nat) (mnemonic : String) (ops : List
       let rd ← if setFlags then gpr rd else gprOrSp rd
       let rn ← gprOrSp rn
       pure (.addSub op setFlags rd.width rd.index rn.index (← operand rd.width rest))
+    else if (parseReg rn).any (·.isSp) then
+      let rd ← gprOrSp rd
+      if op != .add || setFlags then throw s!"unsupported {m} from sp"
+      match ← operand .w64 rest with
+      | .reg index .lsl amount => pure (.addSpReg rd.index index amount)
+      | _ => throw s!"unsupported operand for {m} from sp"
     else
       let rd ← gpr rd
       pure (.addSub op setFlags rd.width rd.index (← gpr rn).index (← operand rd.width rest))
@@ -546,6 +610,7 @@ structure Parsed where
   dataLabels : List (String × Nat)
   data : Array UInt8
   unsupported : List (Nat × String)
+  dataAlign : Nat
 
 def mnemonicAndOperands (text : String) : String × List String :=
   match text.splitOn " " |>.filter (· ≠ "") with
@@ -596,6 +661,18 @@ def dataBytes (directive : String) (offset : Nat) : P (Option (List UInt8)) := d
       pure (some (List.replicate ((step - offset % step) % step) 0))
     else pure none
 
+def alignExponent (directive : String) : P Nat := do
+  let words := directive.trimAscii.toString
+  let (name, rest) := match words.splitOn " " with
+    | first :: more => (first, String.intercalate " " more)
+    | [] => ("", "")
+  if name == ".align" || name == ".p2align" then
+    pure (← immediate rest).toNat
+  else if name == ".balign" then
+    let step := (← immediate rest).toNat
+    pure (if 2 ^ step.log2 = step then step.log2 else 0)
+  else pure 0
+
 def splitReference (text : String) (marker : String) : Option (String × String) :=
   match text.trimAscii.toString.splitOn marker with
   | [label, addend] => some (label.trimAscii.toString, addend.trimAscii.toString)
@@ -623,6 +700,7 @@ def parse (source : String) : P Parsed := do
   let mut data : Array UInt8 := #[]
   let mut bodies : Array Line := #[]
   let mut inData := false
+  let mut dataAlign := 0
   for s in stmts do
     let mut text := s.text
     repeat
@@ -641,6 +719,7 @@ def parse (source : String) : P Parsed := do
           match ← dataBytes text data.size with
           | some bytes => data := data ++ bytes.toArray
           | none => pure ()
+          dataAlign := max dataAlign (← alignExponent text)
       continue
     if inData then continue
     bodies := bodies.push ⟨s.number, text⟩
@@ -667,7 +746,7 @@ def parse (source : String) : P Parsed := do
     | .error e =>
       program := program.push (.unknown b.text)
       unsupported := unsupported ++ [(b.number, s!"{e}: {b.text}")]
-  return ⟨program, bodies.map (·.number), labels, dataLabels, data, unsupported⟩
+  return ⟨program, bodies.map (·.number), labels, dataLabels, data, unsupported, dataAlign⟩
 
 def Parsed.entry (p : Parsed) (symbol : String) : Option Nat :=
   ((p.labels.find? (·.1 == symbol)).orElse fun _ => p.labels.find? (·.1 == "_" ++ symbol)).map (·.2)

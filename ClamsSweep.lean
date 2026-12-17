@@ -7,9 +7,9 @@ partial def why (setup : Setup) (p : Program) (cuts : List (Nat × Inv)) :
     Nat → Bool → AState → Nat → List String → Option String
   | 0, _, _, pc, _ => some s!"fuel at {pc}"
   | fuel + 1, start, σ, pc, trail =>
-    match (if start then none else cutAt cuts pc) with
-    | some inv => if subsumes σ inv then none else some s!"cut {pc} not subsumed via {trail.take 6}\n  inv={reprStr inv}\n  σregs={reprStr ((List.range 31).map σ.regs)}\n  σfacts={reprStr σ.facts}"
-    | none =>
+    match (if start then [] else cutsAt cuts pc) with
+    | inv :: rest => if (inv :: rest).any (subsumes σ ·) then none else some s!"cut {pc} not subsumed via {trail.take 6}\n  inv={reprStr inv}\n  σregs={reprStr ((List.range 31).map σ.regs)}\n  σfacts={reprStr σ.facts}"
+    | [] =>
       match p[pc]? with
       | none => some s!"no instruction at {pc}"
       | some i =>
@@ -119,13 +119,13 @@ def detail (dir symbol : String) : IO Unit := do
       if let .ok p := Parse.parse (← IO.FS.readFile f.path) then
         if let some entry := p.entry symbol then
           let c := ((all.find? (·.1 == symbol)).get!).2.head!
-          let setup : Setup := ⟨c, 1024, p.data.size⟩
+          let setup : Setup := ⟨c, 1024, p.data.size, p.data.toList, p.dataAlign⟩
           let cuts := searchDense setup p.program entry 32
-          let fuel := p.program.size + 1
+          let fuel := walkFuel p.program
           IO.println s!"entry {entry}, cuts {cuts.map (·.1)}"
           for (pc, inv) in cuts do
-            IO.println s!"cut {pc}: pivots {inv.pivots} regs {reprStr (inv.regs.filter fun (k, _) => k < 5 || inv.pivots.contains k)} facts {reprStr inv.facts}"
-          IO.println s!"from entry: {why setup p.program cuts fuel false (initial c) entry []}"
+            IO.println s!"cut {pc}: pivots {inv.pivots} regs {reprStr inv.regs} facts {reprStr inv.facts}"
+          IO.println s!"from entry: {why setup p.program cuts fuel false (initial setup) entry []}"
           for (pc, inv) in cuts do
             IO.println s!"from cut {pc}: {why setup p.program cuts fuel true inv.toState pc []}"
 
@@ -144,22 +144,25 @@ def main (args : List String) : IO Unit := do
     let entry := (p.entry symbol).get!
     let c := contracts.head!
     let t0 ← IO.monoMsNow
-    let passes (reserve : Nat) : Bool :=
-      let setup : Setup := ⟨c, reserve, p.data.size⟩
-      check setup p.program entry (searchDense setup p.program entry 32)
-    let found := if !passes 1024 then none else ((List.range 65).map (16 * ·)).findSome? fun reserve =>
-      let setup : Setup := ⟨c, reserve, p.data.size⟩
-      let cuts := searchDense setup p.program entry 32
-      if check setup p.program entry cuts then some reserve else none
+    let attempt (image : List UInt8) : Option Nat :=
+      let widest : Setup := ⟨c, 1024, p.data.size, image, p.dataAlign⟩
+      let cuts := searchDense widest p.program entry 32
+      let passes (reserve : Nat) : Bool :=
+        check { widest with reserve } p.program entry cuts
+      if !passes 1024 then none else ((List.range 65).map (16 * ·)).findSome? fun reserve =>
+        if passes reserve then some reserve else none
+    let found := match attempt [] with
+      | some r => some (r, "")
+      | none => if p.data.isEmpty then none else (attempt p.data.toList).map (·, " with data contents")
     let t1 ← IO.monoMsNow
     (← IO.getStdout).flush
     match found with
-    | some r => IO.println s!"{symbol}\t{file}\tverified reserve {r}\t{t1 - t0} ms"
+    | some (r, how) => IO.println s!"{symbol}\t{file}\tverified reserve {r}{how}\t{t1 - t0} ms"
     | none =>
-      let setup : Setup := ⟨c, 1024, p.data.size⟩
+      let setup : Setup := ⟨c, 1024, p.data.size, p.data.toList, p.dataAlign⟩
       let cuts := searchDense setup p.program entry 32
-      let fuel := p.program.size + 1
-      let reason := match why setup p.program cuts fuel false (initial c) entry [] with
+      let fuel := walkFuel p.program
+      let reason := match why setup p.program cuts fuel false (initial setup) entry [] with
         | some r => brief r
         | none => match cuts.findSome? (fun (q : Nat × Inv) => let pc := q.1; let inv := q.2; why setup p.program cuts fuel true inv.toState pc []) with
           | some r => brief r

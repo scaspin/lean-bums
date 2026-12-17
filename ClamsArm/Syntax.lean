@@ -55,8 +55,16 @@ structure Address where
   index : Index
   deriving DecidableEq, Repr, Inhabited
 
+structure Chunk where
+  register : Nat
+  offset : Nat
+  shift : Nat
+  width : Nat
+  deriving DecidableEq, Repr, Inhabited
+
 inductive Instr where
   | addSub (op : AddSubOp) (setFlags : Bool) (w : Width) (rd rn : Nat) (operand : Operand)
+  | addSpReg (rd rm amount : Nat)
   | addSubCarry (op : AddSubOp) (setFlags : Bool) (w : Width) (rd rn rm : Nat)
   | logical (op : LogicalOp) (setFlags : Bool) (w : Width) (rd rn : Nat) (operand : Operand)
   | movz (w : Width) (rd : Nat) (value : Nat)
@@ -77,6 +85,8 @@ inductive Instr where
   | storePair (w : Width) (rt rt2 : Nat) (address : Address)
   | vecLoad (regs : List Nat) (bytes : Nat) (address : Address)
   | vecStore (regs : List Nat) (bytes : Nat) (address : Address)
+  | vecLoadElems (zero : List Nat) (elems : List Chunk) (address : Address)
+  | vecStoreElems (elems : List Chunk) (address : Address)
   | vecCompute (text : String)
   | vecToGpr (rd : Nat) (text : String)
   | branch (target : Nat)

@@ -170,6 +170,7 @@ def «aes_gcm_enc_kernel» : List Contract := [
     addInvariant ⟨.gt, (.sym "input_len"), (.imm 64)⟩
     addInvariant ⟨.eq, (.bin .mod (.sym "input_len") (.imm 16)), (.imm 0)⟩
     addInvariant ⟨.eq, (.sym "input_len"), (.sym "output_len")⟩
+    addInvariant ⟨.lt, (.sym "input_len"), (.imm 2305843009213693952)⟩
 ]
 
 def «aes_gcm_dec_kernel» : List Contract := [
@@ -204,6 +205,7 @@ def «aes_gcm_dec_kernel» : List Contract := [
     addInvariant ⟨.gt, (.sym "input_len"), (.imm 64)⟩
     addInvariant ⟨.eq, (.bin .mod (.sym "input_len") (.imm 16)), (.imm 0)⟩
     addInvariant ⟨.eq, (.sym "input_len"), (.sym "output_len")⟩
+    addInvariant ⟨.lt, (.sym "input_len"), (.imm 2305843009213693952)⟩
 ]
 
 def «aesv8_gcm_8x_enc_128» : List Contract := [
@@ -236,6 +238,7 @@ def «aesv8_gcm_8x_enc_128» : List Contract := [
     addInvariant ⟨.gt, (.sym "input_len"), (.imm 128)⟩
     addInvariant ⟨.eq, (.bin .mod (.sym "input_len") (.imm 16)), (.imm 0)⟩
     addInvariant ⟨.eq, (.sym "input_len"), (.sym "output_len")⟩
+    addInvariant ⟨.lt, (.sym "input_len"), (.imm 2305843009213693952)⟩
 ]
 
 def «aesv8_gcm_8x_dec_128» : List Contract := [
@@ -268,6 +271,7 @@ def «aesv8_gcm_8x_dec_128» : List Contract := [
     addInvariant ⟨.gt, (.sym "input_len"), (.imm 128)⟩
     addInvariant ⟨.eq, (.bin .mod (.sym "input_len") (.imm 16)), (.imm 0)⟩
     addInvariant ⟨.eq, (.sym "input_len"), (.sym "output_len")⟩
+    addInvariant ⟨.lt, (.sym "input_len"), (.imm 2305843009213693952)⟩
 ]
 
 def «aesv8_gcm_8x_enc_192» : List Contract := [
@@ -300,6 +304,7 @@ def «aesv8_gcm_8x_enc_192» : List Contract := [
     addInvariant ⟨.gt, (.sym "input_len"), (.imm 128)⟩
     addInvariant ⟨.eq, (.bin .mod (.sym "input_len") (.imm 16)), (.imm 0)⟩
     addInvariant ⟨.eq, (.sym "input_len"), (.sym "output_len")⟩
+    addInvariant ⟨.lt, (.sym "input_len"), (.imm 2305843009213693952)⟩
 ]
 
 def «aesv8_gcm_8x_dec_192» : List Contract := [
@@ -332,6 +337,7 @@ def «aesv8_gcm_8x_dec_192» : List Contract := [
     addInvariant ⟨.gt, (.sym "input_len"), (.imm 128)⟩
     addInvariant ⟨.eq, (.bin .mod (.sym "input_len") (.imm 16)), (.imm 0)⟩
     addInvariant ⟨.eq, (.sym "input_len"), (.sym "output_len")⟩
+    addInvariant ⟨.lt, (.sym "input_len"), (.imm 2305843009213693952)⟩
 ]
 
 def «aesv8_gcm_8x_enc_256» : List Contract := [
@@ -364,6 +370,7 @@ def «aesv8_gcm_8x_enc_256» : List Contract := [
     addInvariant ⟨.gt, (.sym "input_len"), (.imm 128)⟩
     addInvariant ⟨.eq, (.bin .mod (.sym "input_len") (.imm 16)), (.imm 0)⟩
     addInvariant ⟨.eq, (.sym "input_len"), (.sym "output_len")⟩
+    addInvariant ⟨.lt, (.sym "input_len"), (.imm 2305843009213693952)⟩
 ]
 
 def «aesv8_gcm_8x_dec_256» : List Contract := [
@@ -396,6 +403,7 @@ def «aesv8_gcm_8x_dec_256» : List Contract := [
     addInvariant ⟨.gt, (.sym "input_len"), (.imm 128)⟩
     addInvariant ⟨.eq, (.bin .mod (.sym "input_len") (.imm 16)), (.imm 0)⟩
     addInvariant ⟨.eq, (.sym "input_len"), (.sym "output_len")⟩
+    addInvariant ⟨.lt, (.sym "input_len"), (.imm 2305843009213693952)⟩
 ]
 
 def «vpaes_set_encrypt_key» : List Contract := [

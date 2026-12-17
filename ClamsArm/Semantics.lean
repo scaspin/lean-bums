@@ -136,12 +136,6 @@ def writebackOverlaps (a : Address) (rt : Nat) : Bool :=
 
 def State.next (s : State) : State := { s with pc := s.pc + 1 }
 
-structure Chunk where
-  register : Nat
-  offset : Nat
-  shift : Nat
-  width : Nat
-
 def vecChunks (regs : List Nat) (bytes : Nat) : List Chunk :=
   (regs.zipIdx.map fun (r, i) =>
     if bytes = 16 then [⟨r, 16 * i, 0, 8⟩, ⟨r, 16 * i + 8, 64, 8⟩]
@@ -168,6 +162,24 @@ def storeChunks (v : Nat → BitVec 128) (address : BitVec 64) :
     storeChunks v address rest
       (writeBytes mem (address + BitVec.ofNat 64 c.offset) ((v c.register >>> c.shift).setWidth 64)
         c.width)
+
+def elemMask (c : Chunk) : BitVec 128 :=
+  (BitVec.ofNat 128 (2 ^ (8 * c.width) - 1)) <<< c.shift
+
+def insertElem (mem : BitVec 64 → BitVec 8) (address : BitVec 64) (v : Nat → BitVec 128)
+    (c : Chunk) : Nat → BitVec 128 :=
+  fun k =>
+    if k = c.register then
+      (v k &&& ~~~elemMask c) |||
+        ((readBytes mem (address + BitVec.ofNat 64 c.offset) c.width).setWidth 128 <<< c.shift)
+    else v k
+
+def loadElems (v : Nat → BitVec 128) (mem : BitVec 64 → BitVec 8) (address : BitVec 64)
+    (zero : List Nat) (cs : List Chunk) : Nat → BitVec 128 :=
+  cs.foldl (insertElem mem address) (fun k => if k ∈ zero then 0 else v k)
+
+def elemsOk (cs : List Chunk) : Bool :=
+  !cs.isEmpty && cs.all fun c => 0 < c.width && c.width ≤ 8 && c.shift + 8 * c.width ≤ 128
 
 def chunkAccesses (kind : Clams.AccessKind) (address : BitVec 64) (sp : Int) (cs : List Chunk) :
     List Clams.Contract.Access :=
@@ -346,6 +358,20 @@ def exec (i : Instr) (s : State) : Option (State × List Clams.Contract.Access) 
     let after := s.applyWriteback a e
     some ({ after with mem := storeChunks s.v e.address (vecChunks regs bytes) s.mem }.next,
       chunkAccesses .write e.address (accessSp s after) (vecChunks regs bytes))
+  | .vecLoadElems zero cs a =>
+    if !elemsOk cs then none else
+    let e := s.effective a
+    let after := s.applyWriteback a e
+    some ({ after with v := loadElems s.v s.mem e.address zero cs }.next,
+      chunkAccesses .read e.address (accessSp s after) cs)
+  | .vecStoreElems cs a =>
+    if !elemsOk cs then none else
+    let e := s.effective a
+    let after := s.applyWriteback a e
+    some ({ after with mem := storeChunks s.v e.address cs s.mem }.next,
+      chunkAccesses .write e.address (accessSp s after) cs)
+  | .addSpReg rd rm amount =>
+    some ((s.writeXorSp rd (s.readXorSp 31 + s.offsetValue (.reg rm amount))).next, [])
   | .branch target => some ({ s with pc := target }, [])
   | .branchCond cond target =>
     some ({ s with pc := if conditionHolds s.flags cond then target else s.pc + 1 }, [])
