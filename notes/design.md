@@ -6,9 +6,8 @@ The modules, the soundness theorem and what is trusted.
 
 | Path | What it is |
 |---|---|
-| `lean-toolchain`, `lakefile.toml`, `lake-manifest.json` | Lake project. `Trusted` and `Anneal` are built from `vendor/anneal` via `srcDir`. |
-| `fetch-anneal.sh` | Clones google/anneal at the pinned commit `ed461310` into `vendor/anneal` (gitignored). Only `ClamsAnneal` needs it. |
-| **`src/ClamsSpec/`** | **The specification.** Imports only `Init`, so it can sit inside anneal's trusted spec layer. |
+| `lean-toolchain`, `lakefile.toml`, `lake-manifest.json` | Lake project. Lean `v4.35.0`. |
+| **`src/ClamsSpec/`** | **The specification.** Imports only `Init`. |
 | `src/ClamsSpec/Term.lean` | Contract expressions: `Term`, `Cmp`, exact `Int` semantics for every operator (`Bits.zext/sext/clz`, Euclidean `/` and `%` as in z3). |
 | `src/ClamsSpec/Contract.lean` | `Contract` (regions, entry bindings, cells, element facts, invariants, return conditions, red zone, ...) and `Lowering`, a `StateM` with one function per BUMS builder call (`addRegion`, `addAbstractFrom`, `addInvariant`, `returnThroughPointer`, ...). Per-ISA argument registers, stack slots and callee-saved sets. |
 | `src/ClamsSpec/Meaning.lean` | What a contract means. `Describes θ m` (the entry machine satisfies the contract under valuation `θ`), `Allows` (an access lies in the stack frame or in a declared extent with the right permission), `Returns` (return conditions plus callee-saved registers restored), `Contract.Safe`, and `Contract.SafeOnStack` (`Safe` plus `StackClear`: the callee may use `reserve` bytes below `sp`, and no caller buffer lies there). |
@@ -29,14 +28,23 @@ The modules, the soundness theorem and what is trusted.
 | `src/ClamsCert/Check.lean` | The checker. Abstract state: registers as affine terms or unknown, `sp`, 8-byte stack spill slots, path facts, the operands of the last 64-bit `subs`/`cmp`, and per-register upper bounds. The initial facts come from the contract: region bases and length symbols are non-negative, each region fits below 2^64 and within the largest object size, and every `addInvariant` comparison holds. `cbz`/`cbnz` and `b.cond` after a tracked compare add facts to each successor; `lsr #k` and `and #(2^k−1)` of an in-range value give quotients and remainders; `cset` bounds its result by 1. Accesses must fall in the frame or in a declared region, either by constant offset (literal length) or by entailment from the facts (symbolic length). Reads from the data section must lie inside it. A vector access is checked as one access per 8-byte chunk. `vecCompute` leaves the abstract state unchanged, and `vecToGpr` forgets its destination. A register offset (`[xn, xm, lsl #k]` or post-index by `xm`) is `xm·2^k` when `xm` is known. `bl` is followed into the callee with x30 = `codeBase + 4·(pc+1)`. A `ret` whose x30 has that form continues inside the program. A `ret` whose x30 is the entry x30 returns to the caller and must have the callee-saved registers restored. Any other `ret` is rejected. A return to the caller must also meet every return condition, from a constant `x0` or a `cset` bound. `walk` explores the control-flow graph and stops at cut points, where the arriving state must be subsumed by the supplied `Inv`. An `Inv` may name loop variables: `pivots` lists the register whose arriving value each variable takes, and subsumption substitutes those values before comparing registers and entailing the invariant's facts. `check setup p entry cuts : Bool`. |
 | `src/ClamsCert/Search.lean` | Finds cut-point invariants by a fixpoint over back-edge targets (`search`), or also every `stride` instructions outside called subroutines (`searchDense`; a cut inside a subroutine would have to join different return addresses). When the state after one iteration differs from the first arrival by constants, it generalizes: a register with a constant step becomes the loop variable, and every register whose step is a multiple of it becomes an affine function of that variable. Candidate facts about the variable (it has travelled from its start; for a falling counter also `v ≥ 0` and `v ≥ 1`) are then pruned until inductive (Houdini). Cuts downstream of a loop head are rebased onto a register that holds the variable. Otherwise it joins. Untrusted: its output goes through `check`. |
 | `src/ClamsCert/Sound.lean` | **`check_sound : check setup p entry cuts = true → setup.contract.SafeOnStack setup.reserve (programData setup.dataSize) (Runs p setup.dataSize entry)`**, plus `check_of_parts` and `all_append_of` to split a check into separately kernel-checked pieces. |
-| **`src/ClamsAnneal/`** | |
-| `src/ClamsAnneal/Bridge.lean` | Relates `Contract.Safe` to anneal's `asmStackAccessValid` when declared regions are placed on exposed MIR allocations (`declared_access_valid`, `frame_access_valid`, `safe_run_is_anneal_valid`). |
 | **`difftest/`** | |
 | `difftest/harness.c`, `difftest/difftest.sh` | Runs each function of a suite (`p384`: s2n-bignum; `p256`: aws-lc `p256-armv8-asm`; `b`: aws-lc `bn_add_words`, `bn_sub_words`, `sha1_block_data_order_nohw`, `beeu_mod_inverse_vartime`; `v`: `difftest/vecmem.S`, every vector load/store shape aws-lc uses) natively and in `clams-arm-run` on random inputs and compares the output buffers, and `x0` where it is a result. |
 | **`tools/`, `bench/`** | |
 | `tools/BenchGen.lean` (`clams-bench-gen`) | Parses the asm, runs the compiled check and the negative controls, and writes the kernel-check files. |
 | `tools/Sweep.lean` (`clams-sweep`) | `clams-sweep ASM_DIR` checks every contract in `src/ClamsExamples/AwsLc.lean` against the asm and prints the verdict, the smallest stack reserve and the time. For a failure it prints the first failing step. `clams-sweep ASM_DIR SYMBOL` prints the cut points, their facts and the walk from each cut. |
 | `bench/run.sh` | Generates the files for a suite (`p384`, `p256`, `bn`, `sha1`, `beeu`, `ghash`, `ghashneon`, `sha256hw`, `mlkemreduce`, `mlkemntt`, `mldsantt`, `aes`, `sha256nohw`, `md5`, `gcm`, `gcm8x` or `vpaes`), then checks each with `lean` under a memory and time guard, reporting wall time, peak memory and the axioms of each `safe` theorem. |
+
+### Optional: anneal
+
+`src/ClamsAnneal` is not part of the checker or its theorem and is not built by default.
+`src/ClamsAnneal/fetch-anneal.sh` clones google/anneal at the pinned commit `ed461310` into
+`vendor/anneal` (gitignored), and the lakefile builds its `Trusted` and `Anneal` libraries from
+there for `lake build ClamsAnneal`.
+
+| Path | What it is |
+|---|---|
+| `src/ClamsAnneal/Bridge.lean` | Relates `Contract.Safe` to anneal's `asmStackAccessValid` when declared regions are placed on exposed MIR allocations (`declared_access_valid`, `frame_access_valid`, `safe_run_is_anneal_valid`). |
 
 ## The theorem
 

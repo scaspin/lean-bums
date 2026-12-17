@@ -21,7 +21,6 @@ No `sorry`. The theorem depends only on `propext`, `Classical.choice` and `Quot.
 | `src/ClamsArm` | AArch64 syntax, semantics, runs, and an (untrusted) assembly parser. |
 | `src/ClamsCert` | The checker, the loop-invariant search, and the soundness proof. |
 | `src/ClamsExamples` | Contracts generated from the BUMS playgrounds (`bums-check --emit-lean`). |
-| `src/ClamsAnneal` | Bridge to google/anneal's assembly-boundary validity. |
 | `tools/` | Executables: `clams-sweep`, `clams-bench-gen`, `clams-arm-run`. |
 | `bench/`, `difftest/` | Kernel-check benchmarks; differential tests against hardware. |
 | `notes/` | [Design and theorem](notes/design.md), [results](notes/results.md), [kernel checking](notes/kernel-checking.md). |
@@ -31,7 +30,6 @@ Trusted: `src/ClamsSpec`, `src/ClamsArm/{Syntax,Semantics,Machine}.lean` and Lea
 ## Build
 
 ```
-./fetch-anneal.sh   # google/anneal at a pinned commit, into vendor/ (needed by ClamsAnneal)
 lake build
 ```
 
@@ -47,5 +45,12 @@ bench/run.sh SUITE ASM_DIR               # kernel-check a suite under a memory a
 difftest/difftest.sh SUITE ASM_DIR       # compare the semantics with the hardware
 ```
 
-Current status: the compiled checker verifies 70 of the 84 aws-lc AArch64 contracts. See
+## Optional: anneal
+
+`src/ClamsAnneal` relates a safe run to google/anneal's assembly-boundary validity. Nothing else
+depends on it. To build it, run `src/ClamsAnneal/fetch-anneal.sh` and then `lake build ClamsAnneal`.
+
+## Status
+
+The compiled checker verifies 70 of the 84 aws-lc AArch64 contracts. See
 [notes/results.md](notes/results.md).

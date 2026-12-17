@@ -1,6 +1,6 @@
 name = "clams"
 version = "0.1.0"
-defaultTargets = ["ClamsSpec", "ClamsExamples", "ClamsAnneal", "ClamsArm", "ClamsCert", "clams-arm-run", "clams-bench-gen", "clams-sweep"]
+defaultTargets = ["ClamsSpec", "ClamsExamples", "ClamsArm", "ClamsCert", "clams-arm-run", "clams-bench-gen", "clams-sweep"]
 
 [[lean_lib]]
 name = "ClamsSpec"
@@ -18,18 +18,6 @@ srcDir = "src"
 name = "ClamsExamples"
 srcDir = "src"
 
-[[lean_lib]]
-name = "ClamsAnneal"
-srcDir = "src"
-
-[[lean_lib]]
-name = "Trusted"
-srcDir = "vendor/anneal/trusted/lean"
-
-[[lean_lib]]
-name = "Anneal"
-srcDir = "vendor/anneal/theory"
-
 [[lean_exe]]
 name = "clams-arm-run"
 srcDir = "tools"
@@ -44,3 +32,15 @@ root = "BenchGen"
 name = "clams-sweep"
 srcDir = "tools"
 root = "Sweep"
+
+[[lean_lib]]
+name = "ClamsAnneal"
+srcDir = "src"
+
+[[lean_lib]]
+name = "Trusted"
+srcDir = "vendor/anneal/trusted/lean"
+
+[[lean_lib]]
+name = "Anneal"
+srcDir = "vendor/anneal/theory"
