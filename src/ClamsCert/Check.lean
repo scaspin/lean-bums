@@ -195,6 +195,22 @@ def Setup.stackFits (setup : Setup) (addr : Lin) (width : Nat) (spBefore spAfter
     entails facts (d.addConst (setup.contract.redZone - min before after))
   | _, _ => false
 
+@[irreducible] def Setup.stackSymFits (setup : Setup) (facts : List Lin) (addr : Lin) (width : Nat)
+    (spBefore spAfter : Option Lin) : Bool :=
+  match spBefore, spAfter with
+  | some lb, some la =>
+    let d := (addr.sub (Lin.atom .entrySp)).norm
+    let db := (lb.sub (Lin.atom .entrySp)).norm
+    let da := (la.sub (Lin.atom .entrySp)).norm
+    decide (addr.norm.coeff .entrySp = 1) &&
+    entails facts (d.addConst setup.reserve) &&
+    entails facts ((Lin.ofConst (setup.contract.stackArgumentBytes - width)).sub d) &&
+    entails facts (db.scale (-1)) && entails facts (da.scale (-1)) &&
+    entails facts (db.addConst setup.reserve) && entails facts (da.addConst setup.reserve) &&
+    entails facts ((d.sub db).addConst setup.contract.redZone) &&
+    entails facts ((d.sub da).addConst setup.contract.redZone)
+  | _, _ => false
+
 def Setup.dataFits (setup : Setup) (kind : AccessKind) (addr : Lin) (width : Nat) : Bool :=
   RegionKind.read.permits kind &&
   match addr.offsetFrom .dataBase with
@@ -216,7 +232,8 @@ def Setup.imageAt (setup : Setup) (addr : Lin) (bytes : Nat) : Option Lin :=
 def Setup.accessOk (setup : Setup) (facts : List Lin) (kind : AccessKind) (addr : Lin)
     (width : Nat) (spBefore spAfter : Option Lin) : Bool :=
   (setup.stackFits addr width spBefore spAfter ||
-    setup.stackRangeFits facts addr width spBefore spAfter) ||
+    (setup.stackRangeFits facts addr width spBefore spAfter ||
+      setup.stackSymFits facts addr width spBefore spAfter)) ||
   setup.contract.regions.any (regionFits facts kind addr width) ||
   setup.dataFits kind addr width
 
@@ -361,6 +378,11 @@ def symAddSub (σ : AState) (op : AddSubOp) (w : Width) (rn : Nat) (operand : Op
 
 def alignFact (k : Nat) : Lin := ((Lin.atom (.quot .dataBase (2 ^ k))).scale (2 ^ k : Nat)).sub (Lin.atom .dataBase)
 
+def atomAlignFact (a : Atom) (k : Nat) : Lin :=
+  ((Lin.atom (.quot a (2 ^ k))).scale (2 ^ k : Nat)).sub (Lin.atom a)
+
+def spAlignFact : Lin := atomAlignFact .entrySp 4
+
 def alignFacts (k : Nat) : List Lin := if k = 0 then [] else [alignFact k]
 
 def dataFacts (size : Nat) : List Lin :=
@@ -395,6 +417,21 @@ def alignedXor (σ : AState) (rn v : Nat) : Option Lin :=
     else none
   | none => none
 
+def floorWith (σ : AState) (k : Nat) (c : Int) (a x : Atom) (m : Int) : Option Lin :=
+  if entails σ.facts (atomAlignFact a k) && m != 0 && (2 ^ k : Int) % m == 0 && c % m == 0 then
+    let q := ((2 ^ k : Int) / m).natAbs
+    if 0 < m then some ((Lin.atom a).add ((Lin.atom (.quotOff x (c / m) q)).scale (2 ^ k : Nat)))
+    else some ((Lin.atom a).sub ((Lin.atom (.quotOff x (c / m + q - 1) q)).scale (2 ^ k : Nat)))
+  else none
+
+def scaledFloor (σ : AState) (k : Nat) (l : Lin) : Option Lin :=
+  match l.norm.terms with
+  | [(p, i), (r, j)] =>
+    if i = 1 then floorWith σ k l.norm.const p r j
+    else if j = 1 then floorWith σ k l.norm.const r p i
+    else none
+  | _ => none
+
 def highMask (σ : AState) (rn k : Nat) : Option Lin :=
   match σ.readX rn with
   | some l =>
@@ -403,8 +440,8 @@ def highMask (σ : AState) (rn k : Nat) : Option Lin :=
       | ⟨c, [(a, 1)]⟩ =>
         if c % 2 ^ k = 0 then some (((Lin.atom (.quot a (2 ^ k))).scale (2 ^ k : Nat)).addConst c)
         else some ((Lin.atom (.quotOff a c (2 ^ k))).scale (2 ^ k : Nat))
-      | _ => none
-    else none
+      | _ => scaledFloor σ k l
+    else scaledFloor σ k l
   | none => none
 
 def bitValue (σ : AState) (rn j : Nat) : Option Lin :=
@@ -438,6 +475,7 @@ def symLogical (σ : AState) (op : LogicalOp) (setFlags : Bool) (w : Width) (rn 
         if rn = 31 ∧ shift = .lsl ∧ amount = 0 then σ.readX m
         else if rn = 31 ∧ shift = .lsr ∧ 0 < amount ∧ amount < 64 then
           lsrValue σ m amount
+        else if rn = 31 ∧ shift = .lsl ∧ amount < 64 then (σ.readX m).map (·.scale (2 ^ amount : Nat))
         else none
   | .eor, .imm v =>
     match w with
@@ -978,7 +1016,7 @@ def initial (setup : Setup) : AState where
   regs k := if k < 31 then some (entryValue setup.contract k) else none
   sp := some (Lin.atom .entrySp)
   slots := []
-  facts := alignFacts setup.dataAlign ++ dataFacts setup.dataSize ++ contractFacts setup.contract
+  facts := spAlignFact :: (alignFacts setup.dataAlign ++ dataFacts setup.dataSize ++ contractFacts setup.contract)
   cmp := none
   bound _ := none
   low _ := none

@@ -128,7 +128,7 @@ def detail (dir symbol : String) : IO Unit := do
       if let .ok p := Parse.parse (← IO.FS.readFile f.path) then
         if let some entry := p.entry symbol then
           let c := ((all.find? (·.1 == symbol)).get!).2.head!
-          let setup : Setup := ⟨c, 1024, p.data.size, p.data.toList, p.dataAlign⟩
+          let setup : Setup := ⟨c, largestReserve, p.data.size, p.data.toList, p.dataAlign⟩
           let cuts := searchDense setup p.program entry 32
           let fuel := walkFuel p.program
           IO.println s!"entry {entry}, cuts {cuts.map (·.1)}"

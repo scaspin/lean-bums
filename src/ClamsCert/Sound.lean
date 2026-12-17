@@ -216,6 +216,7 @@ theorem applyWriteback_mem (s : State) (a : Address) :
 structure Ctx (setup : Setup) (θ : Valuation) (s₀ : State) : Prop where
   dataFits : (s₀.dataBase.toNat : Int) + setup.dataSize < W
   aligned : s₀.dataBase.toNat % 2 ^ setup.dataAlign = 0
+  spAligned : s₀.sp.toNat % 16 = 0
   isa : setup.contract.isa = .aarch64
   rows : setup.contract.pointerElements = []
   describes : setup.contract.Describes θ (ClamsArm.view s₀)
@@ -334,7 +335,8 @@ theorem accessOk_cases {setup : Setup} {facts : List Lin} {env : Env} (hfacts : 
     {bsp asp : Option Lin} (hok : setup.accessOk facts kind addr w bsp asp = true) :
     (∃ o b a lb la, addr.eval env = Atom.eval env .entrySp + o ∧
       (addr.offsetFrom .entrySp = none → addr.norm.coeff .entrySp ≠ 0) ∧ bsp = some lb ∧
-      lb.offsetFrom .entrySp = some b ∧ asp = some la ∧ la.offsetFrom .entrySp = some a ∧
+      lb.eval env = Atom.eval env .entrySp + b ∧ asp = some la ∧
+      la.eval env = Atom.eval env .entrySp + a ∧
       -(setup.reserve : Int) ≤ o ∧ o + w ≤ setup.contract.stackArgumentBytes ∧ b ≤ 0 ∧ a ≤ 0 ∧
       -(setup.reserve : Int) ≤ b ∧ -(setup.reserve : Int) ≤ a ∧
       min b a - setup.contract.redZone ≤ o) ∨
@@ -366,23 +368,45 @@ theorem accessOk_cases {setup : Setup} {facts : List Lin} {env : Env} (hfacts : 
         rcases Option.bind_eq_some_iff.mp ha with ⟨la, hla, ha'⟩
         simp only [Bool.and_eq_true, decide_eq_true_eq] at hs
         exact ⟨o, b, a, lb, la, Lin.eval_offsetFrom env addr _ o ho, fun hn => by simp [ho] at hn,
-          hlb, hb', hla, ha', by omega, by omega, by omega, by omega, by omega, by omega, by omega⟩
+          hlb, Lin.eval_offsetFrom env lb _ b hb', hla, Lin.eval_offsetFrom env la _ a ha',
+          by omega, by omega, by omega, by omega, by omega, by omega, by omega⟩
       · cases hs
-    · unfold Setup.stackRangeFits at hs
-      split at hs
-      · rename_i b a hb ha
-        rcases Option.bind_eq_some_iff.mp hb with ⟨lb, hlb, hb'⟩
-        rcases Option.bind_eq_some_iff.mp ha with ⟨la, hla, ha'⟩
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at hs
-        obtain ⟨⟨⟨⟨⟨⟨⟨hc, g1⟩, g2⟩, h3⟩, h4⟩, h5⟩, h6⟩, g7⟩ := hs
-        have e1 := entails_sound env g1 hfacts
-        have e2 := entails_sound env g2 hfacts
-        have e7 := entails_sound env g7 hfacts
-        simp only [Lin.eval_addConst, Lin.eval_sub, Lin.eval_ofConst, Lin.eval_norm,
-          Lin.eval_atom] at e1 e2 e7
-        refine ⟨addr.eval env - Atom.eval env .entrySp, b, a, lb, la, by omega,
-          fun _ => by omega, hlb, hb', hla, ha', by omega, by omega, h3, h4, h5, h6, by omega⟩
-      · cases hs
+    · rcases Bool.or_eq_true_iff.mp hs with hs | hs
+      · unfold Setup.stackRangeFits at hs
+        split at hs
+        · rename_i b a hb ha
+          rcases Option.bind_eq_some_iff.mp hb with ⟨lb, hlb, hb'⟩
+          rcases Option.bind_eq_some_iff.mp ha with ⟨la, hla, ha'⟩
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hs
+          obtain ⟨⟨⟨⟨⟨⟨⟨hc, g1⟩, g2⟩, h3⟩, h4⟩, h5⟩, h6⟩, g7⟩ := hs
+          have e1 := entails_sound env g1 hfacts
+          have e2 := entails_sound env g2 hfacts
+          have e7 := entails_sound env g7 hfacts
+          simp only [Lin.eval_addConst, Lin.eval_sub, Lin.eval_ofConst, Lin.eval_norm,
+            Lin.eval_atom] at e1 e2 e7
+          refine ⟨addr.eval env - Atom.eval env .entrySp, b, a, lb, la, by omega,
+            fun _ => by omega, hlb, Lin.eval_offsetFrom env lb _ b hb', hla,
+            Lin.eval_offsetFrom env la _ a ha', by omega, by omega, h3, h4, h5, h6, by omega⟩
+        · cases hs
+      · unfold Setup.stackSymFits at hs
+        split at hs
+        · rename_i lb la _ _ _
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hs
+          obtain ⟨⟨⟨⟨⟨⟨⟨⟨hc, g1⟩, g2⟩, g3⟩, g4⟩, g5⟩, g6⟩, g7⟩, g8⟩ := hs
+          have e1 := entails_sound env g1 hfacts
+          have e2 := entails_sound env g2 hfacts
+          have e3 := entails_sound env g3 hfacts
+          have e4 := entails_sound env g4 hfacts
+          have e5 := entails_sound env g5 hfacts
+          have e6 := entails_sound env g6 hfacts
+          have e7 := entails_sound env g7 hfacts
+          have e8 := entails_sound env g8 hfacts
+          simp only [Lin.eval_addConst, Lin.eval_sub, Lin.eval_ofConst, Lin.eval_norm,
+            Lin.eval_atom, Lin.eval_scale] at e1 e2 e3 e4 e5 e6 e7 e8
+          refine ⟨addr.eval env - Atom.eval env .entrySp, lb.eval env - Atom.eval env .entrySp,
+            la.eval env - Atom.eval env .entrySp, lb, la, by omega, fun _ => by omega, rfl, by omega,
+            rfl, by omega, by omega, by omega, by omega, by omega, by omega, by omega, by omega⟩
+        · cases hs
   · right; left
     rcases List.any_eq_true.mp hr with ⟨reg, hreg, hfit⟩
     unfold regionFits at hfit
@@ -514,8 +538,8 @@ theorem access_sound {setup : Setup} {θ : Valuation} {s₀ : State} (ctx : Ctx 
     ⟨o, b, a, lb, la, ho, hcoef, hlb, hb, hla, ha, h1, h2, h3, h4, h5, h6, h7⟩ |
     ⟨reg, hreg, hperm, L, hL, h1, h2⟩ | ⟨off, hkind, hoff, h1, h2⟩
   · have eo := ho
-    have eb := Lin.eval_offsetFrom (envOf setup.image θ s₀ vs) lb .entrySp b hb
-    have ea := Lin.eval_offsetFrom (envOf setup.image θ s₀ vs) la .entrySp a ha
+    have eb := hb
+    have ea := ha
     simp only [Atom.eval] at eo eb ea
     have cb := h.sp lb hlb
     have ca := h'.sp la hla
@@ -1236,6 +1260,152 @@ theorem himask (n k : Nat) (hn : n < 2 ^ 64) (hk : k < 64) :
       simp [h1, e, this]
   · simp [h1]
 
+theorem neg_ediv_ceil (y q : Int) (hq : 0 < q) : (-y) / q = -((y + q - 1) / q) := by
+  have h1 := Int.ediv_mul_le (y + q - 1) (Int.ne_of_gt hq)
+  have h2 := Int.lt_ediv_add_one_mul_self (y + q - 1) hq
+  generalize (y + q - 1) / q = r at *
+  rw [Int.add_mul, Int.one_mul] at h2
+  apply Int.le_antisymm
+  · have : (-y) / q < -r + 1 := by
+      rw [Int.ediv_lt_iff_lt_mul hq, Int.add_mul, Int.neg_mul, Int.one_mul]
+      generalize r * q = P at *
+      omega
+    omega
+  · rw [Int.le_ediv_iff_mul_le hq, Int.neg_mul]
+    generalize r * q = P at *
+    omega
+
+theorem floor_scaled (m u t c' X : Int) (hm : m ≠ 0) (hK : 0 < m * u) :
+    (m * u) * ((m * c' + m * u * t + m * X) / (m * u)) =
+      if 0 < m then m * u * t + (m * u) * ((X + c') / (u.natAbs : Int))
+      else m * u * t - (m * u) * ((X + (c' + (u.natAbs : Int) - 1)) / (u.natAbs : Int)) := by
+  have hK0 : m * u ≠ 0 := Int.ne_of_gt hK
+  have split : m * c' + m * u * t + m * X = m * (X + c') + t * (m * u) := by
+    rw [Int.mul_add, Int.mul_comm t (m * u)]; omega
+  rw [split, Int.add_mul_ediv_right _ _ hK0, Int.mul_add, Int.add_comm (m * u * (m * (X + c') / (m * u)))]
+  by_cases hp : 0 < m
+  · rw [if_pos hp]
+    have hu : 0 < u := by
+      rcases Int.lt_or_le 0 u with h | h
+      · exact h
+      · have := Int.mul_le_mul_of_nonneg_left h (Int.le_of_lt hp)
+        rw [Int.mul_zero] at this; omega
+    rw [Int.mul_ediv_mul_of_pos _ _ hp, Int.natAbs_of_nonneg (Int.le_of_lt hu), Int.mul_comm (m * u) t]
+  · rw [if_neg hp]
+    have hn : 0 < -m := by omega
+    have hu : 0 < -u := by
+      rcases Int.lt_or_le 0 (-u) with h | h
+      · exact h
+      · have := Int.mul_le_mul_of_nonneg_left h (Int.le_of_lt hn)
+        rw [Int.mul_zero, Int.neg_mul_neg] at this; omega
+    have e1 : m * (X + c') = (-m) * (-(X + c')) := by rw [Int.neg_mul_neg]
+    have e2 : m * u = (-m) * (-u) := by rw [Int.neg_mul_neg]
+    have habs : (u.natAbs : Int) = -u := by omega
+    rw [e1, e2, Int.mul_ediv_mul_of_pos _ _ hn, neg_ediv_ceil _ _ hu, ← e2, habs, Int.mul_neg,
+      Int.mul_comm (m * u) t]
+    have : X + c' + -u - 1 = X + (c' + -u - 1) := by omega
+    rw [this]; omega
+
+theorem floorWith_eval (h : Rel R env σ s) {k : Nat} {c : Int} {a x : Atom} {m : Int} {out : Lin}
+    (hw : floorWith σ k c a x m = some out) :
+    2 ^ k * ((c + a.eval env + m * x.eval env) / 2 ^ k) = out.eval env := by
+  unfold floorWith at hw
+  split at hw
+  · rename_i hcond
+    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hcond
+    obtain ⟨⟨⟨hent, hm⟩, hdk⟩, hdc⟩ := hcond
+    have hal := entails_sound env hent h.facts
+    simp only [atomAlignFact, Lin.eval_sub, Lin.eval_scale, Lin.eval_atom, Atom.eval] at hal
+    push_cast at hal
+    have hp : (0 : Int) < 2 ^ k := Int.pow_pos (by decide)
+    obtain ⟨u, hu⟩ := Int.dvd_of_emod_eq_zero hdk
+    obtain ⟨c', hc⟩ := Int.dvd_of_emod_eq_zero hdc
+    have hku : (2 : Int) ^ k / m = u := by rw [hu]; exact Int.mul_ediv_cancel_left u hm
+    have hcc : c / m = c' := by rw [hc]; exact Int.mul_ediv_cancel_left c' hm
+    rw [hku, hcc] at hw
+    have hdm := Int.emod_add_mul_ediv (a.eval env) (2 ^ k)
+    have hdn := Int.emod_nonneg (a.eval env) (Int.ne_of_gt hp)
+    rw [Int.mul_comm] at hal
+    have hA : a.eval env = m * u * (a.eval env / 2 ^ k) := by
+      rw [← hu]
+      generalize (2 : Int) ^ k * (a.eval env / 2 ^ k) = P at *
+      omega
+    generalize a.eval env / 2 ^ k = t at hA
+    have key := floor_scaled m u t c' (x.eval env) hm (by rw [← hu]; exact hp)
+    rw [hc, hA, hu, key]
+    split at hw
+    · rename_i hpos
+      cases hw
+      rw [if_pos hpos]
+      simp only [Lin.eval_add, Lin.eval_scale, Lin.eval_atom, Atom.eval]
+      push_cast
+      rw [hA, hu, Int.mul_comm (_ / _) (m * u)]
+    · rename_i hneg
+      cases hw
+      rw [if_neg hneg]
+      simp only [Lin.eval_sub, Lin.eval_scale, Lin.eval_atom, Atom.eval]
+      push_cast
+      rw [hA, hu]
+      have : x.eval env + (c' + (u.natAbs : Int) - 1) = x.eval env + c' + u.natAbs - 1 := by omega
+      rw [this, Int.mul_comm (_ / _) (m * u)]
+  · cases hw
+
+theorem floor_cg {x y : Int} {k : Nat} (hk : k ≤ 64) (h : Cg x y) :
+    Cg (2 ^ k * (x / 2 ^ k)) (2 ^ k * (y / 2 ^ k)) := by
+  unfold Cg W at *
+  have hW : (2 : Int) ^ 64 = 2 ^ k * 2 ^ (64 - k) := by
+    rw [← Int.pow_add]; congr 1; omega
+  have hp : (0 : Int) < 2 ^ k := Int.pow_pos (by decide)
+  have hx := Int.emod_add_mul_ediv x (2 ^ 64)
+  have hy := Int.emod_add_mul_ediv y (2 ^ 64)
+  generalize x / 2 ^ 64 = zx at hx
+  generalize y / 2 ^ 64 = zy at hy
+  have ex : x = x % 2 ^ 64 + 2 ^ k * (2 ^ (64 - k) * zx) := by rw [← Int.mul_assoc, ← hW]; omega
+  have ey : y = y % 2 ^ 64 + 2 ^ k * (2 ^ (64 - k) * zy) := by rw [← Int.mul_assoc, ← hW]; omega
+  rw [ex, ey, h, Int.add_mul_ediv_left _ _ (Int.ne_of_gt hp), Int.add_mul_ediv_left _ _ (Int.ne_of_gt hp),
+    Int.mul_add, Int.mul_add, ← Int.mul_assoc, ← Int.mul_assoc, ← hW]
+  rw [Int.add_emod, Int.mul_emod_right, Int.add_zero, Int.emod_emod_of_dvd _ (Int.dvd_refl _)]
+  conv => rhs; rw [Int.add_emod, Int.mul_emod_right, Int.add_zero, Int.emod_emod_of_dvd _ (Int.dvd_refl _)]
+
+theorem scaledFloor_value (h : Rel R env σ s) {rn k mask : Nat} {x l : Lin} (hk : k < 64)
+    (hmask : mask + 2 ^ k = 2 ^ 64) (hx : σ.readX rn = some x) (hl : scaledFloor σ k x = some l) :
+    Cg ((s.readX rn &&& BitVec.ofNat 64 mask).toNat) (l.eval env) := by
+  have hlt : mask < 2 ^ 64 := by have := Nat.two_pow_pos k; omega
+  have hmk : mask = 2 ^ 64 - 2 ^ k := by omega
+  rw [BitVec.toNat_and, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt, hmk,
+    himask _ _ (s.readX rn).isLt hk]
+  have hcast : (((2 ^ k * ((s.readX rn).toNat / 2 ^ k)) : Nat) : Int) =
+      2 ^ k * (((s.readX rn).toNat : Int) / 2 ^ k) := by
+    push_cast
+    rfl
+  rw [hcast]
+  refine (floor_cg (by omega) (readX_sound h rn x hx)).trans ?_
+  unfold scaledFloor at hl
+  split at hl
+  · rename_i p i r j hterms
+    have ex : x.eval env = x.norm.const + (i * p.eval env + j * r.eval env) := by
+      rw [← Lin.eval_norm]
+      simp only [Lin.eval, hterms, sumTerms]
+      omega
+    split at hl
+    · rename_i hi
+      subst hi
+      rw [← floorWith_eval h hl, ex]
+      have : x.norm.const + (1 * p.eval env + j * r.eval env) = x.norm.const + p.eval env + j * r.eval env := by
+        omega
+      rw [this]
+      exact Cg.refl _
+    · split at hl
+      · rename_i _ hj
+        subst hj
+        rw [← floorWith_eval h hl, ex]
+        have : x.norm.const + (i * p.eval env + 1 * r.eval env) = x.norm.const + r.eval env + i * p.eval env := by
+          omega
+        rw [this]
+        exact Cg.refl _
+      · cases hl
+  · cases hl
+
 theorem highMask_value (h : Rel R env σ s) {rn k mask : Nat} {l : Lin} (hk : k < 64)
     (hmask : mask + 2 ^ k = 2 ^ 64) (hl : highMask σ rn k = some l) :
     Cg ((s.readX rn &&& BitVec.ofNat 64 mask).toNat) (l.eval env) := by
@@ -1292,8 +1462,8 @@ theorem highMask_value (h : Rel R env σ s) {rn k mask : Nat} {l : Lin} (hk : k 
           unfold Cg
           push_cast
           rw [Int.add_comm c, Int.mul_comm]
-      · cases hl
-    · cases hl
+      · exact scaledFloor_value h hk hmask hx hl
+    · exact scaledFloor_value h hk hmask hx hl
 
 theorem and_high_ones {X M k n : Nat} (hX : X < 2 ^ (k + n)) (hM : M / 2 ^ k = 2 ^ n - 1) :
     X &&& M = 2 ^ k * (X / 2 ^ k) + (X % 2 ^ k &&& M % 2 ^ k) := by
@@ -1644,7 +1814,16 @@ theorem logical_value (h : Rel R env σ s) (op : LogicalOp) (setFlags : Bool)
         push_cast
         exact Cg.refl _
       · simp only [h2, ite_false] at hl
-        cases hl
+        by_cases h3 : rn = 31 ∧ shift = .lsl ∧ amount < 64
+        · simp only [h3, and_self, ite_true, Option.map_eq_some_iff] at hl
+          obtain ⟨b, hb, rfl⟩ := hl
+          obtain ⟨rfl, rfl, _⟩ := h3
+          unfold Width.trunc State.operand shiftReg
+          simp only [hz, hz0]
+          rw [Lin.eval_scale]
+          exact (toNat_shiftLeft _ _).trans ((readX_sound h m b hb).mul_const _)
+        · simp only [h3, ite_false] at hl
+          cases hl
   · rename_i v
     unfold eorConst at hl
     split at hl
@@ -3713,6 +3892,15 @@ theorem initialCells_sound {setup : Setup} {θ : Valuation} {s₀ : State} (ctx 
     · cases hmk
   · cases hmk
 
+theorem spAlignFact_sound {setup : Setup} {θ : Valuation} {s₀ : State} (ctx : Ctx setup θ s₀) :
+    0 ≤ spAlignFact.eval (envOf setup.image θ s₀ vs) := by
+  have ha := ctx.spAligned
+  simp only [spAlignFact, atomAlignFact, Lin.eval_sub, Lin.eval_scale, Lin.eval_atom, Atom.eval, envOf]
+  have : ((s₀.sp.toNat : Int) / ((2 ^ 4 : Nat) : Int)) * ((2 ^ 4 : Nat) : Int) = s₀.sp.toNat := by
+    rw [← Int.natCast_ediv, ← Int.natCast_mul]; congr 1; rw [Nat.mul_comm]; omega
+  push_cast at this ⊢
+  omega
+
 theorem alignFacts_sound {setup : Setup} {θ : Valuation} {s₀ : State} (ctx : Ctx setup θ s₀) :
     AllNonneg (envOf setup.image θ s₀ vs) (alignFacts setup.dataAlign) := by
   intro f hf
@@ -3776,8 +3964,10 @@ theorem initial_rel {setup : Setup} {θ : Valuation} {s₀ : State} (ctx : Ctx s
   · intro o l hmem
     simp [initial] at hmem
   · intro f hf
-    simp only [initial, List.mem_append] at hf
-    rcases hf with (hf | hf) | hf
+    simp only [initial, List.mem_cons, List.mem_append] at hf
+    rcases hf with hf | (hf | hf) | hf
+    · subst hf
+      exact spAlignFact_sound ctx
     · exact alignFacts_sound ctx f hf
     · exact dataFacts_sound ctx f hf
     · exact contractFacts_sound (envOf setup.image θ s₀ vs) ctx.describes.1 ctx.describes.2.1 f hf
@@ -3845,12 +4035,12 @@ theorem check_sound {setup : Setup} {p : Program} {entry : Nat} {cuts : List (Na
     SafeWithImage setup.contract setup.reserve setup.image.length (programData setup.dataSize)
       (Runs p setup.dataSize setup.dataAlign setup.image entry) := by
   intro θ m hdesc hclear himage b hrun
-  obtain ⟨s₀, s, hview, hpc, hout, hdata, halign, hloaded, hsteps, hexit⟩ := hrun
+  obtain ⟨s₀, s, hview, hpc, hout, hdata, halign, hsp, hloaded, hsteps, hexit⟩ := hrun
   subst hview
   unfold check at hcheck
   simp only [Bool.and_eq_true, decide_eq_true_eq, List.isEmpty_iff, List.all_eq_true] at hcheck
   obtain ⟨⟨⟨hisa, hrows⟩, hwalk⟩, hcuts⟩ := hcheck
-  have ctx : Ctx setup θ s₀ := ⟨hdata, halign, hisa, hrows, hdesc, hclear, himage, hloaded⟩
+  have ctx : Ctx setup θ s₀ := ⟨hdata, halign, hsp, hisa, hrows, hdesc, hclear, himage, hloaded⟩
   have hg0 : Good setup p cuts θ s₀ s₀ :=
     Or.inl ⟨fun _ => 0, walkFuel p, false, initial setup, by rw [hpc]; exact hwalk,
       initial_rel ctx⟩

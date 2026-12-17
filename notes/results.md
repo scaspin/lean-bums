@@ -275,3 +275,17 @@ Failures that remain (12):
 - bn_mul_mont: `and x22, x22, #-16` of `sp − 8·num`. Exact only if `Runs` assumes a 16-byte
   aligned entry `sp` (AAPCS64), which is not in the trusted statement yet.
 - chacha20_poly1305_{seal,open}: parse now; the cut search does not finish in 900 s.
+
+**Entry `sp` alignment (Step J).** `Runs` now assumes `sp ≡ 0 (mod 16)` at entry, as AAPCS64
+requires of every caller. The initial state carries it as the fact `16·⌊sp/16⌋ − sp ≥ 0`.
+- **Scaled high mask:** `(A + c + m·x) & ~(2^k − 1)`, where `A` has a proved `2^k` alignment fact
+  and `m` divides both `2^k` and `c`, is `A + 2^k·⌊(x + c/m)/q⌋` (`m > 0`) or
+  `A − 2^k·⌊(x + c/m + q − 1)/q⌋` (`m < 0`), with `q = 2^k/|m|`. Masking commutes with
+  congruence mod 2^64 (`floor_cg`), so the value need not be known to be in range.
+- **`lsl xd, xm, #k`** (an `orr` from `xzr`) is `2^k·xm` mod 2^64.
+- **Symbolic stack pointer:** `stackSymFits` accepts an access when the facts bound the address and
+  both stack pointers relative to the entry `sp`, without requiring constant offsets.
+
+`bn_mul_mont` now gets through `sub x22, sp, x5, lsl #3; and x22, x22, #-16; mov sp, x22`
+(the frame is `16·⌊(num + 9)/2⌋` bytes) and its first loop. It still fails in the nested
+`bp`×`np` loops, which need two-variable invariants, like ChaCha's tail loop.

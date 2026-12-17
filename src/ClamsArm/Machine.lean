@@ -39,7 +39,7 @@ def Runs (p : Program) (dataSize dataAlign : Nat) (image : List UInt8) (entry : 
     (b : Behaviour) : Prop :=
   ∃ s₀ s, view s₀ = m ∧ s₀.pc = entry ∧ ReturnsOutside p s₀ ∧
     (s₀.dataBase.toNat : Int) + dataSize < wordModulus ∧ s₀.dataBase.toNat % 2 ^ dataAlign = 0 ∧
-    ImageLoaded image s₀ ∧
+    s₀.sp.toNat % 16 = 0 ∧ ImageLoaded image s₀ ∧
     Steps p s₀ b.accesses s ∧
     (b.exit = none ∨ (p[s.pc]? = some .ret ∧ ReturnsOutside p s ∧ b.exit = some (view s)))
 
