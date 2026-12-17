@@ -871,8 +871,24 @@ def solvePivot (σ : AState) (inv : Inv) (r j : Nat) : Option Lin :=
     | _, _ => none
   else none
 
+def pivotLin (inv : Inv) (r : Nat) : Option Lin :=
+  if r < 31 then (inv.regs.find? (·.1 = r)).map (·.2)
+  else (inv.slots.find? (·.1 = slotPivotOffset r)).map (·.2)
+
+def solvePivotAfter (σ : AState) (inv : Inv) (solved : List Lin) (r j : Nat) : Option Lin :=
+  match solvePivot σ inv r j with
+  | some v => some v
+  | none =>
+    match pivotLin inv r, (if r < 31 then σ.regs r else (σ.slots.find? (·.1 = slotPivotOffset r)).map (·.2)) with
+    | some l, some target =>
+      match l.subst (solved ++ [Lin.atom (.var j)]) with
+      | some l' => σ.solveTarget target l' j
+      | none => none
+    | _, _ => none
+
 def instOf (σ : AState) (inv : Inv) : Option (List Lin) :=
-  inv.pivots.zipIdx.mapM fun (r, j) => solvePivot σ inv r j
+  inv.pivots.zipIdx.foldlM (fun solved (r, j) =>
+    (solvePivotAfter σ inv solved r j).map (solved ++ [·])) []
 
 def agrees (inst : List Lin) (l : Lin) (m : Option Lin) : Bool :=
   match l.subst inst, m with

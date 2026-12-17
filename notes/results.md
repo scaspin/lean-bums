@@ -289,3 +289,22 @@ requires of every caller. The initial state carries it as the fact `16·⌊sp/16
 `bn_mul_mont` now gets through `sub x22, sp, x5, lsl #3; and x22, x22, #-16; mov sp, x22`
 (the frame is `16·⌊(num + 9)/2⌋` bytes) and its first loop. It still fails in the nested
 `bp`×`np` loops, which need two-variable invariants, like ChaCha's tail loop.
+
+**Two-counter invariants (Step K).** The sweep is at 73 of 84 with no regressions;
+`ChaCha20_ctr32_nohw` is new. All of it is in the search; `Check` and `Sound` are unchanged.
+- **Carried and gap facts:** when `generalizeOuterWith` adds a second variable `v1` for an arrival
+  whose step is one of its own loop variables `w`, the arrival's facts about `w` are rewritten in
+  `v1`, and each existing variable gets the gap candidates `vj − e ≥ 0` and `e − vj ≥ 0`, where
+  `e` is its instantiation in terms of `v1`. ChaCha's tail gets `v0 − 64·v1 ≥ 0` and
+  `1 ≤ input_len − 64·v1 ≤ 63`.
+- **Re-pivoting:** if the existing pivot register is the one that moves, another register that
+  holds only that variable becomes the pivot. `instOf` solves pivots in order, substituting the
+  variables already solved (the proof does not depend on how the instantiation is found).
+- **Rising counters** get the ceiling candidates `g ≤ 0`, `g ≤ −1`, `g ≤ −m`.
+- **Frames:** arrivals whose `sp` differs by a constant are never widened together.
+- `flagsLiveAcross` scans the whole program, so loop bodies longer than 256 instructions keep
+  their compare.
+
+`ChaCha20_ctr32_neon` now gets through its tail and its 512-byte loop but fails in the scalar
+loop it re-enters. `bn_mul_mont`'s inner-loop candidates subsume the arrival but their own walk
+fails; that is the next thing to look at.

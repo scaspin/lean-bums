@@ -277,7 +277,13 @@ def generalizeOuterWith (inv : Inv) (later : AState) (choose : List (Nat × Lin 
   let deltas := (List.range 31).filterMap fun k =>
     match base.regs k, later.regs k with
     | some l, some m =>
-      if l.hasVar then none
+      if l.hasVar then
+        match l.subst inst with
+        | some l' =>
+          match pinnedDelta later.facts (some l') (some m) with
+          | some c => if c = 0 then none else some (k, l, Lin.ofConst c)
+          | none => none
+        | none => none
       else match pinnedDelta later.facts (some l) (some m) with
         | some c => some (k, l, Lin.ofConst c)
         | none => some (k, l, (m.sub l).norm)
@@ -293,7 +299,8 @@ def generalizeOuterWith (inv : Inv) (later : AState) (choose : List (Nat × Lin 
   let moved := steps.map fun (k, l, m) => (k, (l.add (v.scale m)).norm)
   let floors := steps.flatMap fun (_, l, m) =>
     let g := (l.add (v.scale m)).norm
-    if m < 0 then [g, g.addConst (-1), g.addConst m] else []
+    if m < 0 then [g, g.addConst (-1), g.addConst m, g.addConst (-m), g.addConst (-m - 1)]
+    else [g.scale (-1), (g.scale (-1)).addConst (-1), (g.scale (-1)).addConst (-m)]
   let holdsAt := fun (facts : List Lin) (vals : List Lin) (f : Lin) =>
     match f.subst vals with
     | some f' => entails facts f'
@@ -301,13 +308,27 @@ def generalizeOuterWith (inv : Inv) (later : AState) (choose : List (Nat × Lin 
   let plausible := fun (f : Lin) =>
     holdsAt base.facts (pinVars n 0) f && holdsAt later.facts (inst ++ [unit]) f
   let oldFacts := inv.facts.filter (holdsAt later.facts (inst ++ [Lin.ofConst 0]))
+  let unitVar : Option (Nat × Int) := match unit.norm with
+    | ⟨0, [(.var w, c)]⟩ => if c = 1 ∨ c = -1 then some (w, c) else none
+    | _ => none
+  let transport := fun (l : Lin) => match unitVar with
+    | some (w, c) =>
+      if l.varIndices.all (· = w) then
+        l.subst ((List.range w).map (fun _ => Lin.ofConst 0) ++ [v.scale c])
+      else none
+    | none => none
+  let carried := later.facts.filterMap fun f => if f.hasVar then transport f else none
+  let gaps := (List.range n).flatMap fun j =>
+    match inst[j]?.bind transport with
+    | some e => let d := ((Lin.atom (.var j)).sub e).norm; [d, d.scale (-1)]
+    | none => []
   pure ⟨(kept ++ moved).mergeSort (fun a b => a.1 ≤ b.1),
     inv.sp.filter fun l => agrees inst l later.sp,
     inv.slots.filter fun q =>
       match q.2.subst inst with
       | some l' => later.slots.any fun r => r.1 == q.1 && l'.eqv r.2
       | none => false,
-    inv.pivots ++ [pivot], oldFacts ++ v :: floors.filter plausible,
+    inv.pivots ++ [pivot], oldFacts ++ v :: (floors ++ carried ++ gaps).eraseDups.filter plausible,
     inv.lows.filter fun (k, l) => agrees inst l (later.read32 k), stableCells inv.cells later, none⟩
 
 def bestScored (scored : List (Nat × Lin × Nat)) : Option (Nat × Lin × Nat) :=
@@ -318,12 +339,21 @@ def bestScored (scored : List (Nat × Lin × Nat)) : Option (Nat × Lin × Nat) 
 def generalizeOuter (inv : Inv) (later : AState) : Option Inv :=
   generalizeOuterWith inv later bestScored
 
+def repivoted (inv : Inv) (later : AState) : List Inv :=
+  if (instOf later inv).isSome then [inv]
+  else if inv.pivots.length = 1 then
+    (inv.regs.filter fun (k, l) => l.varIndices == [0] && !inv.pivots.contains k).filterMap fun (k, _) =>
+      let alt := { inv with pivots := [k] }
+      if (instOf later alt).isSome then some alt else none
+  else []
+
 def generalizeOuterAll (inv : Inv) (later : AState) : List Inv :=
-  (List.range 31).filterMap fun k =>
-    generalizeOuterWith inv later fun scored =>
-      match bestScored scored with
-      | some (_, _, top) => scored.find? fun q => q.1 = k && q.2.2 = top
-      | none => none
+  (repivoted inv later).flatMap fun base =>
+    (List.range 31).filterMap fun k =>
+      generalizeOuterWith base later fun scored =>
+        match bestScored scored with
+        | some (_, _, top) => scored.find? fun q => q.1 = k && q.2.2 = top
+        | none => none
 
 def widen (limits : List Int) (isHead : Bool) (inv : Inv) (σ : AState) : Inv :=
   if subsumes σ inv then inv
@@ -436,23 +466,33 @@ def constSplit (g : Inv) (τ : AState) : Bool :=
 
 def subsumesShape (σ : AState) (inv : Inv) : Bool := subsumes σ { inv with facts := [] }
 
+def frameJump (a b : AState) : Bool :=
+  match a.sp, b.sp with
+  | some x, some y =>
+    match (x.sub y).norm.constant? with
+    | some c => c != 0
+    | none => false
+  | _, _ => false
+
 def absorbAt (limits : List Int) (stable : AState → Inv → Bool) (invs : List (Option Nat × Inv))
     (arrival : Option Nat × AState) : List (Option Nat × Inv) :=
   let (origin, σ) := arrival
   if invs.any (fun e => subsumes σ e.2) then invs
   else
     let fresh := invs ++ [(none, σ.toInvBest false)]
-    let room := invs.length < cutLimit ||
-      (invs.length < dataCutLimit && invs.all fun e => jumps e.2.toState σ)
+    let sameFrame := fun (e : Option Nat × Inv) => !frameJump e.2.toState σ
+    let mine := invs.filter sameFrame
+    let room := invs.length < dataCutLimit &&
+      (mine.length < cutLimit || mine.all fun e => jumps e.2.toState σ)
     match origin with
     | none =>
       if room then fresh
-      else match invs with
-        | [] => fresh
-        | e :: rest => (e.1, widen limits true e.2 σ) :: rest
+      else match invs.zipIdx.find? (fun (e, _) => sameFrame e) with
+        | some (e, j) => invs.set j (e.1, widen limits true e.2 σ)
+        | none => fresh
     | some i =>
-      let ordered := (invs.zipIdx.filter fun (e, _) => e.1 = some i) ++
-        (invs.zipIdx.filter fun (e, _) => e.1 ≠ some i)
+      let ordered := ((invs.zipIdx.filter fun (e, _) => e.1 = some i) ++
+        (invs.zipIdx.filter fun (e, _) => e.1 ≠ some i)).filter fun (e, _) => sameFrame e
       let options := fun (e : Option Nat × Inv) =>
         let w := widen limits true e.2 σ
         if e.2.pivots.length < maxCounters && 0 < e.2.pivots.length && !subsumes σ e.2 then
@@ -579,7 +619,7 @@ def searchRound (setup : Setup) (p : Program) (entry : Nat) (heads : List Nat)
     else disagrees (here head) || (here head).any unpivotable ||
       (oldAt head).any fun g => (here head).any (constSplit g)
   let withCmp := fun head (invs : List (Nat × Inv)) =>
-    if flagsLiveAcross p 256 head then invs.map fun (h, inv) => (h, carryCmp (here head) inv) else invs
+    if flagsLiveAcross p p.size head then invs.map fun (h, inv) => (h, carryCmp (here head) inv) else invs
   (heads.flatMap fun head => withCmp head <|
     if driven head then
       ((dataCuts head).getD []).map (head, ·)

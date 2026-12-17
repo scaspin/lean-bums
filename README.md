@@ -52,5 +52,5 @@ depends on it. To build it, run `src/ClamsAnneal/fetch-anneal.sh` and then `lake
 
 ## Status
 
-The compiled checker verifies 72 of the 84 aws-lc AArch64 contracts. See
+The compiled checker verifies 73 of the 84 aws-lc AArch64 contracts. See
 [notes/results.md](notes/results.md).
