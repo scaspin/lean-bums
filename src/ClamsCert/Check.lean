@@ -234,7 +234,9 @@ def Setup.accessOk (setup : Setup) (facts : List Lin) (kind : AccessKind) (addr 
   (setup.stackFits addr width spBefore spAfter ||
     (setup.stackRangeFits facts addr width spBefore spAfter ||
       setup.stackSymFits facts addr width spBefore spAfter)) ||
-  setup.contract.regions.any (regionFits facts kind addr width) ||
+  (let named := fun (r : Region) => addr.norm.coeff (.sym r.name) != 0
+   (setup.contract.regions.filter named ++ setup.contract.regions.filter (!named ·)).any
+     (regionFits facts kind addr width)) ||
   setup.dataFits kind addr width
 
 def Setup.accessOk? (setup : Setup) (facts : List Lin) (kind : AccessKind) (addr : Option Lin)
@@ -288,18 +290,20 @@ def inRegion (facts : List Lin) (r : Region) (addr : Lin) (width : Nat) : Bool :
     entails facts offset && entails facts ((len.sub offset).addConst (-(width : Int)))
   | none => false
 
-def Setup.keepsCell (setup : Setup) (facts : List Lin) (addr : Lin) (width : Nat) (c : MemCell) :
-    Bool :=
+def Setup.storeHosts (setup : Setup) (facts : List Lin) (addr : Lin) (width : Nat) : List Region :=
+  setup.contract.regions.filter fun r => r.kind != .read && inRegion facts r addr width
+
+def Setup.keepsCell (setup : Setup) (facts : List Lin) (addr : Lin) (width : Nat)
+    (hosts : List Region) (c : MemCell) : Bool :=
   decide (0 < width) && decide (0 < c.width) &&
-  setup.contract.regions.any fun r =>
-    r.kind != .read && inRegion facts r addr width &&
+  ((hosts.any fun _ => true) &&
     (entails facts ((c.addr.sub addr).addConst (-(width : Int))) ||
-     entails facts ((addr.sub c.addr).addConst (-(c.width : Int))) ||
-     setup.contract.regions.any fun s => s.name != r.name && inRegion facts s c.addr c.width)
+     entails facts ((addr.sub c.addr).addConst (-(c.width : Int)))) ||
+   hosts.any fun r => setup.contract.regions.any fun s => s.name != r.name && inRegion facts s c.addr c.width)
 
 def AState.afterStore (σ : AState) (setup : Setup) (addr : Lin) (width : Nat)
     (value : Option Lin) : AState :=
-  let kept := σ.cells.filter (setup.keepsCell σ.facts addr width)
+  let kept := σ.cells.filter (setup.keepsCell σ.facts addr width (setup.storeHosts σ.facts addr width))
   match addr.offsetFrom .entrySp with
   | none => if addr.norm.coeff .entrySp = 0 then { σ with cells := kept } else { σ with cells := kept, slots := [] }
   | some offset =>

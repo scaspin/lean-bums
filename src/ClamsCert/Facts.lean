@@ -58,14 +58,18 @@ def fmLimit : Nat := 256
 def eliminate (atoms : List Atom) (fs : List Lin) : List Lin :=
   atoms.foldl (fun acc a => if acc.length ≤ fmLimit then elimStep a acc else acc) fs
 
+def Lin.shape (l : Lin) : Nat × Int := (l.terms.length, l.terms.foldl (fun s p => s + p.2) 0)
+
 def tightest (fs : List Lin) : List Lin :=
-  (fs.zipIdx.filter fun (f, i) => fs.zipIdx.all fun (g, j) =>
-    g.terms != f.terms || decide (f.const < g.const) || (f.const == g.const && decide (i ≤ j))).map (·.1)
+  let keyed := fs.zipIdx.map fun (f, i) => (f, i, f.shape)
+  (keyed.filter fun (f, i, k) => keyed.all fun (g, j, k') =>
+    k != k' || g.terms != f.terms || decide (f.const < g.const) || (f.const == g.const && decide (i ≤ j))).map (·.1)
 
 theorem mem_tightest {fs : List Lin} {f : Lin} (h : f ∈ tightest fs) : f ∈ fs := by
   unfold tightest at h
-  rcases List.mem_map.mp h with ⟨⟨f', i⟩, hf, rfl⟩
-  have hz := (List.mem_filter.mp hf).1
+  rcases List.mem_map.mp h with ⟨⟨f', i, k⟩, hf, rfl⟩
+  rcases List.mem_map.mp (List.mem_filter.mp hf).1 with ⟨⟨f'', i'⟩, hz, he⟩
+  cases he
   rw [List.mem_zipIdx_iff_getElem?] at hz
   exact List.mem_of_getElem? hz
 
@@ -74,8 +78,8 @@ def entailsByElimination (fs : List Lin) (g : Lin) : Bool :=
   let atoms := (negated.flatMap Lin.atoms).eraseDups
   let start := tightest ((negated ++ atoms.flatMap quotFacts).map Lin.tighten)
   let atoms' := (start.flatMap Lin.atoms).eraseDups
-  let pinned := fun a => start.any fun f =>
-    f.coeff a = 1 && start.any fun g => g.norm == (f.scale (-1)).norm
+  let opposed := start.filter fun f => start.any fun g => g.norm == (f.scale (-1)).norm
+  let pinned := fun a => opposed.any (·.coeff a = 1)
   let isVar := fun (a : Atom) => match a with
     | .var _ => true
     | _ => false

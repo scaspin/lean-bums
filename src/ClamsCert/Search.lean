@@ -1,8 +1,13 @@
 import ClamsCert.Check
+import Std.Data.HashMap
 
 namespace ClamsCert
 
 open ClamsArm Clams
+
+deriving instance Hashable for ClamsArm.Width, Atom, Lin, Tracked, MemCell, Inv
+
+abbrev Walks := Std.HashMap (Nat × Inv) (List (Nat × AState))
 
 def Lin.hasVar (l : Lin) : Bool :=
   l.nonzero.any fun (a, _) => match a with
@@ -620,14 +625,22 @@ def carryCmp (arrived : List AState) (inv : Inv) : Inv :=
       | none => inv
     | none => inv
 
-def searchRound (setup : Setup) (p : Program) (entry : Nat) (heads : List Nat)
+def walkCuts (setup : Setup) (p : Program) (heads : List Nat) (walks : Walks)
+    (cuts : List (Nat × Inv)) : Walks × List (List (Nat × AState)) :=
+  cuts.foldr (fun cut (walks, found) =>
+    match walks[cut]? with
+    | some known => (walks, known :: found)
+    | none =>
+      let fresh := (arrivals setup p heads (walkFuel p) true cut.2.toState cut.1).map
+        fun (h, σ) => (h, σ.simplifyPinned)
+      (walks.insert cut fresh, fresh :: found)) (walks, [])
+
+def searchRound (setup : Setup) (p : Program) (heads : List Nat)
+    (fromEntry : List (Nat × AState)) (walked : List (List (Nat × AState)))
     (cuts : List (Nat × Inv)) : List (Nat × Inv) × List Nat :=
   let fuel := walkFuel p
-  let fromEntry := (arrivals setup p heads fuel false (initial setup) entry).map
-    fun (h, σ) => (h, (none : Option Nat), σ)
-  let fromCuts := cuts.zipIdx.flatMap fun ((pc, inv), i) =>
-    (arrivals setup p heads fuel true inv.toState pc).map fun (h, σ) => (h, some i, σ)
-  let found := (fromEntry ++ fromCuts).map fun (h, o, σ) => (h, o, σ.simplifyPinned)
+  let found := fromEntry.map (fun (h, σ) => (h, (none : Option Nat), σ)) ++
+    walked.zipIdx.flatMap fun (arrived, i) => arrived.map fun (h, σ) => (h, some i, σ)
   let loopHeads := backEdgeTargets p
   let limits := programLimits p
   let here := fun head => (found.filter (·.1 = head)).map (·.2.2)
@@ -662,19 +675,28 @@ def searchRound (setup : Setup) (p : Program) (entry : Nat) (heads : List Nat)
       | [], first :: rest => (rest.foldl (absorbCase limits) [first.toInvBest false]).map (head, ·)
       | olds, arrived => (arrived.foldl (absorbCase limits) olds).map (head, ·), lossyHeads)
 
-def searchFrom (setup : Setup) (p : Program) (entry : Nat) (heads : List Nat) :
+def entryArrivals (setup : Setup) (p : Program) (entry : Nat) (heads : List Nat) : List (Nat × AState) :=
+  (arrivals setup p heads (walkFuel p) false (initial setup) entry).map fun (h, σ) => (h, σ.simplifyPinned)
+
+def searchFrom (setup : Setup) (p : Program) (entry : Nat) (heads : List Nat)
+    (fromEntry : List (Nat × AState)) (walks : Walks) :
     Nat → List (Nat × Inv) → List (Nat × Inv)
   | 0, cuts => cuts
   | rounds + 1, cuts =>
-    let (next, lossy) := searchRound setup p entry heads cuts
+    let (walks, walked) := walkCuts setup p heads walks cuts
+    let (next, lossy) := searchRound setup p heads fromEntry walked cuts
     if lossy.isEmpty then
-      if next = cuts then cuts else searchFrom setup p entry heads rounds next
+      if next = cuts then cuts else searchFrom setup p entry heads fromEntry walks rounds next
     else
-      searchFrom setup p entry (heads.filter (!lossy.contains ·)) rounds
+      let heads := heads.filter (!lossy.contains ·)
+      searchFrom setup p entry heads (entryArrivals setup p entry heads) {} rounds
         (cuts.filter (!lossy.contains ·.1))
 
+def searchWith (setup : Setup) (p : Program) (entry : Nat) (heads : List Nat) (rounds : Nat) : List (Nat × Inv) :=
+  searchFrom setup p entry heads (entryArrivals setup p entry heads) {} rounds []
+
 def search (setup : Setup) (p : Program) (entry : Nat) : List (Nat × Inv) :=
-  searchFrom setup p entry (backEdgeTargets p).eraseDups 16 []
+  searchWith setup p entry (backEdgeTargets p).eraseDups 16
 
 def localSuccessors (p : Program) (pc : Nat) : List Nat :=
   match p[pc]? with
@@ -707,6 +729,6 @@ def denseHeads (p : Program) (stride : Nat) : List Nat :=
 
 def searchDense (setup : Setup) (p : Program) (entry stride : Nat) : List (Nat × Inv) :=
   let heads := (denseHeads p stride).filter fun pc => pc ≠ entry || (backEdgeTargets p).contains pc
-  searchFrom setup p entry heads (p.size + 16) []
+  searchWith setup p entry heads (p.size + 16)
 
 end ClamsCert

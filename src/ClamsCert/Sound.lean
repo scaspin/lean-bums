@@ -316,7 +316,8 @@ def ImageApart (env : Env) (A : BitVec 64) (w : Nat) : Prop :=
   ∀ i < env.image.length, ∀ j < w, env.data + BitVec.ofNat 64 i ≠ A + BitVec.ofNat 64 j
 
 def CellsApart (setup : Setup) (env : Env) (addr : Lin) (A : BitVec 64) (w : Nat) : Prop :=
-  ∀ fs, AllNonneg env fs → ∀ c : MemCell, setup.keepsCell fs addr w c = true →
+  ∀ fs, AllNonneg env fs → ∀ c : MemCell,
+    setup.keepsCell fs addr w (setup.storeHosts fs addr w) c = true →
     (A.toNat : Int) + w ≤ c.addr.eval env ∨ c.addr.eval env + c.width ≤ A.toNat
 
 def Foot (setup : Setup) (env : Env) (addr : Lin) (A : BitVec 64) (w : Nat) : Prop :=
@@ -409,6 +410,8 @@ theorem accessOk_cases {setup : Setup} {facts : List Lin} {env : Env} (hfacts : 
         · cases hs
   · right; left
     rcases List.any_eq_true.mp hr with ⟨reg, hreg, hfit⟩
+    replace hreg : reg ∈ setup.contract.regions := by
+      rcases List.mem_append.mp hreg with h | h <;> exact (List.mem_filter.mp h).1
     unfold regionFits at hfit
     simp only [Bool.and_eq_true] at hfit
     obtain ⟨hperm, hfit⟩ := hfit
@@ -488,10 +491,18 @@ theorem cellsApart_of {setup : Setup} {θ : Valuation} {s₀ : State} (ctx : Ctx
     (hA : Cg A.toNat (addr.eval (envOf setup.image θ s₀ vs))) :
     CellsApart setup (envOf setup.image θ s₀ vs) addr A w := by
   intro fs hfs c hk
-  unfold Setup.keepsCell at hk
+  unfold Setup.keepsCell Setup.storeHosts at hk
   simp only [Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true, Bool.or_eq_true,
-    bne_iff_ne, ne_eq] at hk
-  obtain ⟨⟨hw, hcw⟩, R, hR, ⟨hRw, hin⟩, hsep⟩ := hk
+    bne_iff_ne, ne_eq, List.mem_filter] at hk
+  obtain ⟨⟨hw, hcw⟩, hk⟩ := hk
+  obtain ⟨R, ⟨hR, hRw, hin⟩, hsep⟩ : ∃ R, (R ∈ setup.contract.regions ∧ ¬R.kind = .read ∧
+      inRegion fs R addr w = true) ∧
+      ((entails fs ((c.addr.sub addr).addConst (-(w : Int))) = true ∨
+        entails fs ((addr.sub c.addr).addConst (-(c.width : Int))) = true) ∨
+       ∃ S ∈ setup.contract.regions, ¬S.name = R.name ∧ inRegion fs S c.addr c.width = true) := by
+    rcases hk with ⟨⟨R, hR, -⟩, hap⟩ | ⟨R, hR, hS⟩
+    · exact ⟨R, hR, Or.inl hap⟩
+    · exact ⟨R, hR, Or.inr hS⟩
   obtain ⟨LR, hLR, r1, r2⟩ := inRegion_sound hfs hin
   have hlenR : R.length.eval θ = some (LR.eval (envOf setup.image θ s₀ vs)) :=
     termLin_sound (envOf setup.image θ s₀ vs) R.length hLR
@@ -687,7 +698,7 @@ theorem store_sound {setup : Setup} (h : Rel setup.reserve env σ s) (hsp : env.
   · unfold AState.afterStore; split <;> (try split) <;> exact h.low
   · intro c hc
     obtain ⟨hAW, hcase, -, happ⟩ := hfoot
-    have keep : ∀ c ∈ σ.cells.filter (setup.keepsCell σ.facts addr w),
+    have keep : ∀ c ∈ σ.cells.filter (setup.keepsCell σ.facts addr w (setup.storeHosts σ.facts addr w)),
         CellOk setup.reserve env (writeBytes s.mem A x w) c := by
       intro c hc
       obtain ⟨hmem, hk⟩ := List.mem_filter.mp hc

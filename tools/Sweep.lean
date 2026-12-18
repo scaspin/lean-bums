@@ -156,25 +156,28 @@ def main (args : List String) : IO Unit := do
     let entry := (p.entry symbol).get!
     let c := contracts.head!
     let t0 ← IO.monoMsNow
-    let attempt (image : List UInt8) : Option Nat :=
+    let attempt (image : List UInt8) : Setup × List (Nat × Inv) × Option Nat :=
       let widest : Setup := ⟨c, largestReserve, p.data.size, image, p.dataAlign⟩
       let cuts := searchDense widest p.program entry 32
       let passes (reserve : Nat) : Bool :=
         check { widest with reserve } p.program entry cuts
-      if passes 1024 then ((List.range 65).map (16 * ·)).findSome? fun reserve =>
+      (widest, cuts, if passes 1024 then ((List.range 65).map (16 * ·)).findSome? fun reserve =>
         if passes reserve then some reserve else none
       else if passes largestReserve then some (leastPassing passes 64 (largestReserve / 16))
-      else none
-    let found := match attempt [] with
-      | some r => some (r, "")
-      | none => if p.data.isEmpty then none else (attempt p.data.toList).map (·, " with data contents")
+      else none)
+    let plain := attempt []
+    let (setup, cuts, found) := match plain.2.2 with
+      | some r => (plain.1, plain.2.1, some (r, ""))
+      | none =>
+        if p.data.isEmpty then (plain.1, plain.2.1, none)
+        else
+          let withData := attempt p.data.toList
+          (withData.1, withData.2.1, withData.2.2.map (·, " with data contents"))
     let t1 ← IO.monoMsNow
     (← IO.getStdout).flush
     match found with
     | some (r, how) => IO.println s!"{symbol}\t{file}\tverified reserve {r}{how}\t{t1 - t0} ms"
     | none =>
-      let setup : Setup := ⟨c, largestReserve, p.data.size, p.data.toList, p.dataAlign⟩
-      let cuts := searchDense setup p.program entry 32
       let fuel := walkFuel p.program
       let reason := match why setup p.program cuts fuel false (initial setup) entry [] with
         | some r => brief r
