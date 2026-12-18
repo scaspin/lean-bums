@@ -1,5 +1,4 @@
 import ClamsArm.Semantics
-import ClamsArm.Parse
 
 namespace ClamsArm
 
@@ -9,22 +8,11 @@ def State.materializeV (s : State) : State :=
 
 def runToReturn (p : Program) : Nat → State → Option State
   | 0, _ => none
-  | fuel + 1, s =>
-    match p[s.pc]? with
-    | none => none
-    | some .ret =>
-      match codeIndex s.codeBase (s.readX 30) with
-      | some k =>
-        if k < p.size then
-          match exec .ret s with
-          | some (s', _) => runToReturn p fuel s'.materializeV
-          | none => none
-        else some s
-      | none => some s
-    | some i =>
-      match exec i s with
-      | none => none
-      | some (s', _) => runToReturn p fuel s'.materializeV
+  | fuel + 1, s => do
+    let i ← p[s.pc]?
+    if i == .ret && !(codeIndex s.codeBase (s.readX 30)).any (· < p.size) then return s
+    let (s', _) ← exec i s
+    runToReturn p fuel s'.materializeV
 
 def bufferBase (k : Nat) : BitVec 64 := BitVec.ofNat 64 ((k + 1) * 0x100000)
 
