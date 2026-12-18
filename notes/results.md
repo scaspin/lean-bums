@@ -324,3 +324,20 @@ Two more changes were needed:
   needs the quotient atoms tightened before `v` goes. The proof covers any order.
 
 `vpaes_cbc_encrypt` and `vpaes_ctr32_encrypt_blocks` verify.
+
+**Cleanup and speed (Step M).** Same verdicts and reserves on all 83 functions; the sweep takes
+693 s instead of 2622 s. Where the time went:
+- The search re-walked every cut every round; walks are now cached while the loop heads are
+  unchanged.
+- After a store, every cell was tested against every region through Fourier–Motzkin. The store's
+  host regions are now computed once, and the cheap test runs first: apart by a constant offset,
+  or a separate region named in the cell's address.
+- `accessOk` tries the regions the address names first; `stackSymFits` skips the after-sp queries
+  when sp did not move; `entails` finds facts with an opposite once instead of once per atom.
+- The sweep reused nothing from a failing attempt; it now reports the reason from the last
+  attempt's cuts.
+
+The hand-written Lean went from 9,530 to 8,656 lines. Most of the cut is in Sound.lean, through
+generic closers in step_sound, a shared branch lemma, a width-uniform CmpOk and one lemma for
+the vector memory cases. The tools now share one library, and the parser dispatches through
+tables.
