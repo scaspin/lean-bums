@@ -38,9 +38,6 @@ def joinInv (a b : Inv) : Inv :=
 
 def Lin.mentions (l : Lin) (a : Atom) : Bool := l.nonzero.any (·.1 = a)
 
-def Lin.replaceAtom (a b : Atom) (l : Lin) : Lin :=
-  ⟨l.const, l.terms.map fun (x, k) => (if x = a then b else x, k)⟩
-
 def deltaOf (a b : Option Lin) : Option Int :=
   match a, b with
   | some x, some y => (y.sub x).norm.constant?
@@ -156,31 +153,9 @@ def refineWith (inv : Inv) (σ : AState) : Inv :=
       lows := inv.lows.filter fun (k, l) => agrees inst l (σ.read32 k)
       cells := stableCells inv.cells σ }
 
-def Lin.onlyVarZero (l : Lin) : Bool :=
-  l.nonzero.all fun (a, _) => match a with
-    | .var j => j = 0
-    | _ => true
-
 def AState.hasVar (σ : AState) : Bool :=
   (List.range 31).any (fun k => (σ.regs k).any Lin.hasVar) || σ.sp.any Lin.hasVar ||
     σ.slots.any (·.2.hasVar) || σ.facts.any Lin.hasVar
-
-def pivotCandidate (unitOnly : Bool) (k : Nat) (l : Lin) : Option (Nat × Int × Lin) :=
-  let c := l.norm.coeff (.var 0)
-  if (if unitOnly then c = 1 || c = -1 else c ≠ 0) && l.onlyVarZero then
-    some (k, c, (l.sub ((Lin.atom (.var 0)).scale c)).norm)
-  else none
-
-def AState.varRegister (σ : AState) (unitOnly : Bool) : Option (Nat × Int × Lin) :=
-  match (List.range 31).findSome? fun k => (σ.regs k).bind (pivotCandidate unitOnly k) with
-  | some found => some found
-  | none => σ.slots.findSome? fun (o, l) =>
-    if o ≤ 0 then pivotCandidate unitOnly (32 + o.natAbs) l else none
-
-def Lin.rebase (l : Lin) (sign : Int) (rest : Lin) : Lin :=
-  let v := Lin.atom (.var 0)
-  let c := l.norm.coeff (.var 0)
-  ((l.sub (v.scale c)).add ((v.sub rest).scale (c * sign))).norm
 
 def maxCounters : Nat := 2
 
@@ -578,17 +553,7 @@ def endsBlock : Instr → Bool
   | .branch _ | .compareBranch .. | .testBranch .. | .call _ | .ret | .unknown _ => true
   | _ => false
 
-def flagsLive (p : Program) : Nat → Nat → Bool
-  | 0, _ => false
-  | fuel + 1, pc =>
-    match p[pc]? with
-    | none => false
-    | some i =>
-      if readsFlags i then true
-      else if setsFlags i || endsBlock i then false
-      else flagsLive p fuel (pc + 1)
-
-def flagsLiveAcross (p : Program) : Nat → Nat → Bool
+def flagsLive (p : Program) (acrossCondBranches : Bool) : Nat → Nat → Bool
   | 0, _ => false
   | fuel + 1, pc =>
     match p[pc]? with
@@ -597,8 +562,9 @@ def flagsLiveAcross (p : Program) : Nat → Nat → Bool
       if readsFlags i then true
       else if setsFlags i then false
       else match i with
-        | .compareBranch .. | .testBranch .. => flagsLiveAcross p fuel (pc + 1)
-        | _ => if endsBlock i then false else flagsLiveAcross p fuel (pc + 1)
+        | .compareBranch .. | .testBranch .. =>
+          acrossCondBranches && flagsLive p acrossCondBranches fuel (pc + 1)
+        | _ => !endsBlock i && flagsLive p acrossCondBranches fuel (pc + 1)
 
 def Tracked.mapLins (f : Lin → Option Lin) : Tracked → Option Tracked
   | .sub w a b => do pure (.sub w (← f a) (← f b))
@@ -653,7 +619,7 @@ def searchRound (setup : Setup) (p : Program) (heads : List Nat)
     else disagrees (here head) || (here head).any unpivotable ||
       (oldAt head).any fun g => (here head).any (constSplit g)
   let withCmp := fun head (invs : List (Nat × Inv)) =>
-    if flagsLiveAcross p p.size head then invs.map fun (h, inv) => (h, carryCmp (here head) inv) else invs
+    if flagsLive p true p.size head then invs.map fun (h, inv) => (h, carryCmp (here head) inv) else invs
   (heads.flatMap fun head => withCmp head <|
     if driven head then
       ((dataCuts head).getD []).map (head, ·)
@@ -724,7 +690,7 @@ def calleeBodies (p : Program) : Array Bool :=
 
 def denseHeads (p : Program) (stride : Nat) : List Nat :=
   let inside := calleeBodies p
-  let dense := (List.range p.size).filter fun pc => pc % stride = 0 && !flagsLive p 64 pc
+  let dense := (List.range p.size).filter fun pc => pc % stride = 0 && !flagsLive p false 64 pc
   (backEdgeTargets p ++ dense.filter fun pc => !(inside[pc]?.getD false)).eraseDups
 
 def searchDense (setup : Setup) (p : Program) (entry stride : Nat) : List (Nat × Inv) :=

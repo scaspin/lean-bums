@@ -205,34 +205,31 @@ theorem eliminate_nonneg (env : Env) :
     · exact elimStep_nonneg env a h
     · exact h
 
+theorem quot_bounds (x : Int) {d : Nat} (hd : 0 < d) : 0 ≤ x - d * (x / d) ∧ 0 ≤ d * (x / d) + (d - 1) - x := by
+  have hdi : (0 : Int) < d := by omega
+  have e1 := Int.mul_ediv_add_emod x d
+  have e2 := Int.emod_nonneg x (Int.ne_of_gt hdi)
+  have e3 := Int.emod_lt_of_pos x hdi
+  omega
+
 theorem quotFacts_nonneg (env : Env) (a : Atom) : AllNonneg env (quotFacts a) := by
   intro f hf
   cases a with
   | quot b d =>
     by_cases hd : 0 < d
     · simp only [quotFacts, hd, ite_true, List.mem_cons, List.not_mem_nil, or_false] at hf
-      have hdi : (0 : Int) < d := by omega
-      have e1 := Int.mul_ediv_add_emod (b.eval env) d
-      have e2 := Int.emod_nonneg (b.eval env) (Int.ne_of_gt hdi)
-      have e3 := Int.emod_lt_of_pos (b.eval env) hdi
-      rcases hf with rfl | rfl
-      · simp only [Lin.eval_sub, Lin.eval_scale, Lin.eval_atom, Atom.eval]
-        rw [Int.mul_comm]; omega
-      · simp only [Lin.eval_sub, Lin.eval_addConst, Lin.eval_scale, Lin.eval_atom, Atom.eval]
-        rw [Int.mul_comm]; omega
+      have := quot_bounds (b.eval env) hd
+      rcases hf with rfl | rfl <;>
+        simp only [Lin.eval_sub, Lin.eval_addConst, Lin.eval_scale, Lin.eval_atom, Atom.eval] <;>
+        rw [Int.mul_comm] <;> omega
     · simp [quotFacts, hd] at hf
   | quotOff b c d =>
     by_cases hd : 0 < d
     · simp only [quotFacts, hd, ite_true, List.mem_cons, List.not_mem_nil, or_false] at hf
-      have hdi : (0 : Int) < d := by omega
-      have e1 := Int.mul_ediv_add_emod (b.eval env + c) d
-      have e2 := Int.emod_nonneg (b.eval env + c) (Int.ne_of_gt hdi)
-      have e3 := Int.emod_lt_of_pos (b.eval env + c) hdi
-      rcases hf with rfl | rfl
-      · simp only [Lin.eval_sub, Lin.eval_scale, Lin.eval_atom, Lin.eval_addConst, Atom.eval]
-        rw [Int.mul_comm]; omega
-      · simp only [Lin.eval_sub, Lin.eval_addConst, Lin.eval_scale, Lin.eval_atom, Atom.eval]
-        rw [Int.mul_comm]; omega
+      have := quot_bounds (b.eval env + c) hd
+      rcases hf with rfl | rfl <;>
+        simp only [Lin.eval_sub, Lin.eval_addConst, Lin.eval_scale, Lin.eval_atom, Atom.eval] <;>
+        rw [Int.mul_comm] <;> omega
     · simp [quotFacts, hd] at hf
   | _ => simp [quotFacts] at hf
 

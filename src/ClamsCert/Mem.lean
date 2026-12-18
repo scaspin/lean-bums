@@ -75,12 +75,6 @@ theorem toNat_ofInt (i : Int) : Cg ((BitVec.ofInt 64 i).toNat) i := by
   rw [Int.toNat_of_nonneg (by simpa using h)]
   simp
 
-theorem toNat_not (a : BitVec 64) : Cg ((~~~a).toNat) (-(a.toNat : Int) - 1) := by
-  unfold Cg W
-  rw [BitVec.toNat_not]
-  have := a.isLt
-  omega
-
 theorem readBytes_congr (mem mem' : BitVec 64 → BitVec 8) :
     ∀ (n : Nat) (a : BitVec 64), (∀ i < n, mem' (a + BitVec.ofNat 64 i) = mem (a + BitVec.ofNat 64 i)) →
       readBytes mem' a n = readBytes mem a n := by
@@ -122,35 +116,6 @@ theorem read_write_same (mem : BitVec 64 → BitVec 8) (a v : BitVec 64) :
   apply BitVec.eq_of_getLsbD_eq
   intro i hi
   simp [BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight]
-  have k1 : i - 8 < 64 := by omega
-  have k2 : i - 8 - 8 < 64 := by omega
-  have k3 : i - 8 - 8 - 8 < 64 := by omega
-  have k4 : i - 8 - 8 - 8 - 8 < 64 := by omega
-  have k5 : i - 8 - 8 - 8 - 8 - 8 < 64 := by omega
-  have k6 : i - 8 - 8 - 8 - 8 - 8 - 8 < 64 := by omega
-  by_cases h0 : i < 8
-  · simp [hi, k1, k2, k3, k4, k5, k6, h0]
-  by_cases h1 : i < 16
-  · simp [hi, k1, k2, k3, k4, k5, k6, h0, show i - 8 < 8 by omega, show 8 + (i - 8) = i by omega]
-  by_cases h2 : i < 24
-  · simp [hi, k1, k2, k3, k4, k5, k6, h0, show ¬ i - 8 < 8 by omega, show i - 8 - 8 < 8 by omega, show 16 + (i - 8 - 8) = i by omega]
-  by_cases h3 : i < 32
-  · simp [hi, k1, k2, k3, k4, k5, k6, h0, show ¬ i - 8 < 8 by omega, show ¬ i - 8 - 8 < 8 by omega, show i - 8 - 8 - 8 < 8 by omega,
-      show 24 + (i - 8 - 8 - 8) = i by omega]
-  by_cases h4 : i < 40
-  · simp [hi, k1, k2, k3, k4, k5, k6, h0, show ¬ i - 8 < 8 by omega, show ¬ i - 8 - 8 < 8 by omega, show ¬ i - 8 - 8 - 8 < 8 by omega,
-      show i - 8 - 8 - 8 - 8 < 8 by omega, show 32 + (i - 8 - 8 - 8 - 8) = i by omega]
-  by_cases h5 : i < 48
-  · simp [hi, k1, k2, k3, k4, k5, k6, h0, show ¬ i - 8 < 8 by omega, show ¬ i - 8 - 8 < 8 by omega, show ¬ i - 8 - 8 - 8 < 8 by omega,
-      show ¬ i - 8 - 8 - 8 - 8 < 8 by omega, show i - 8 - 8 - 8 - 8 - 8 < 8 by omega,
-      show 40 + (i - 8 - 8 - 8 - 8 - 8) = i by omega]
-  by_cases h6 : i < 56
-  · simp [hi, k1, k2, k3, k4, k5, k6, h0, show ¬ i - 8 < 8 by omega, show ¬ i - 8 - 8 < 8 by omega, show ¬ i - 8 - 8 - 8 < 8 by omega,
-      show ¬ i - 8 - 8 - 8 - 8 < 8 by omega, show ¬ i - 8 - 8 - 8 - 8 - 8 < 8 by omega,
-      show i - 8 - 8 - 8 - 8 - 8 - 8 < 8 by omega, show 48 + (i - 8 - 8 - 8 - 8 - 8 - 8) = i by omega]
-  · simp [hi, k1, k2, k3, k4, k5, k6, h0, show ¬ i - 8 < 8 by omega, show ¬ i - 8 - 8 < 8 by omega, show ¬ i - 8 - 8 - 8 < 8 by omega,
-      show ¬ i - 8 - 8 - 8 - 8 < 8 by omega, show ¬ i - 8 - 8 - 8 - 8 - 8 < 8 by omega,
-      show ¬ i - 8 - 8 - 8 - 8 - 8 - 8 < 8 by omega, show i - 8 - 8 - 8 - 8 - 8 - 8 - 8 < 8 by omega,
-      show 56 + (i - 8 - 8 - 8 - 8 - 8 - 8 - 8) = i by omega, show i - 8 - 8 - 8 - 8 - 8 - 8 - 8 < 64 by omega]
+  grind
 
 end ClamsCert
