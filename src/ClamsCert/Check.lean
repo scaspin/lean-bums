@@ -188,11 +188,10 @@ def Setup.stackFits (setup : Setup) (addr : Lin) (width : Nat) (spBefore spAfter
   match spBefore.bind (·.offsetFrom .entrySp), spAfter.bind (·.offsetFrom .entrySp) with
   | some before, some after =>
     decide (addr.norm.coeff .entrySp = 1) &&
-    entails facts (d.addConst setup.reserve) &&
-    entails facts ((Lin.ofConst (setup.contract.stackArgumentBytes - width)).sub d) &&
     decide (before ≤ 0) && decide (after ≤ 0) &&
     decide (-(setup.reserve : Int) ≤ before) && decide (-(setup.reserve : Int) ≤ after) &&
-    entails facts (d.addConst (setup.contract.redZone - min before after))
+    [d.addConst setup.reserve, (Lin.ofConst (setup.contract.stackArgumentBytes - width)).sub d,
+      d.addConst (setup.contract.redZone - min before after)].all (entails facts)
   | _, _ => false
 
 @[irreducible] def Setup.stackSymFits (setup : Setup) (facts : List Lin) (addr : Lin) (width : Nat)
@@ -203,12 +202,10 @@ def Setup.stackFits (setup : Setup) (addr : Lin) (width : Nat) (spBefore spAfter
     let db := (lb.sub (Lin.atom .entrySp)).norm
     let da := (la.sub (Lin.atom .entrySp)).norm
     decide (addr.norm.coeff .entrySp = 1) &&
-    entails facts (d.addConst setup.reserve) &&
-    entails facts ((Lin.ofConst (setup.contract.stackArgumentBytes - width)).sub d) &&
-    entails facts (db.scale (-1)) && entails facts (da.scale (-1)) &&
-    entails facts (db.addConst setup.reserve) && entails facts (da.addConst setup.reserve) &&
-    entails facts ((d.sub db).addConst setup.contract.redZone) &&
-    entails facts ((d.sub da).addConst setup.contract.redZone)
+    [d.addConst setup.reserve, (Lin.ofConst (setup.contract.stackArgumentBytes - width)).sub d,
+      db.scale (-1), da.scale (-1), db.addConst setup.reserve, da.addConst setup.reserve,
+      (d.sub db).addConst setup.contract.redZone, (d.sub da).addConst setup.contract.redZone].all
+      (entails facts)
   | _, _ => false
 
 def Setup.dataFits (setup : Setup) (kind : AccessKind) (addr : Lin) (width : Nat) : Bool :=
@@ -380,10 +377,10 @@ def symAddSub (σ : AState) (op : AddSubOp) (w : Width) (rn : Nat) (operand : Op
       | _, _ => none
     else none
 
-def alignFact (k : Nat) : Lin := ((Lin.atom (.quot .dataBase (2 ^ k))).scale (2 ^ k : Nat)).sub (Lin.atom .dataBase)
-
 def atomAlignFact (a : Atom) (k : Nat) : Lin :=
   ((Lin.atom (.quot a (2 ^ k))).scale (2 ^ k : Nat)).sub (Lin.atom a)
+
+def alignFact (k : Nat) : Lin := atomAlignFact .dataBase k
 
 def spAlignFact : Lin := atomAlignFact .entrySp 4
 
@@ -392,33 +389,33 @@ def alignFacts (k : Nat) : List Lin := if k = 0 then [] else [alignFact k]
 def dataFacts (size : Nat) : List Lin :=
   if size = 0 then [] else [Lin.atom .dataBase, (Lin.ofConst (wordModulus - 1 - size)).sub (Lin.atom .dataBase)]
 
-def alignedAnd (σ : AState) (rn mask : Nat) : Option Lin :=
+def alignedBase (σ : AState) (rn : Nat) : Option Int :=
   match σ.readX rn with
   | some l =>
     if σ.inRange l then
       match l.norm with
-      | ⟨c, [(.dataBase, 1)]⟩ =>
-        match (List.range 65).find? (fun k => mask / 2 ^ k == 2 ^ (64 - k) - 1 && entails σ.facts (alignFact k)) with
-        | some k => some (Lin.atomPlus .dataBase (c - c % 2 ^ k + ((c % 2 ^ k).toNat &&& mask % 2 ^ k : Nat)))
-        | none =>
-          match (List.range 65).find? (fun k => decide (mask < 2 ^ k) && entails σ.facts (alignFact k)) with
-          | some k => some (Lin.ofConst (((c % 2 ^ k).toNat &&& mask : Nat) : Int))
-          | none => none
+      | ⟨c, [(.dataBase, 1)]⟩ => some c
       | _ => none
     else none
   | none => none
 
+def alignedAnd (σ : AState) (rn mask : Nat) : Option Lin :=
+  match alignedBase σ rn with
+  | some c =>
+    match (List.range 65).find? (fun k => mask / 2 ^ k == 2 ^ (64 - k) - 1 && entails σ.facts (alignFact k)) with
+    | some k => some (Lin.atomPlus .dataBase (c - c % 2 ^ k + ((c % 2 ^ k).toNat &&& mask % 2 ^ k : Nat)))
+    | none =>
+      match (List.range 65).find? (fun k => decide (mask < 2 ^ k) && entails σ.facts (alignFact k)) with
+      | some k => some (Lin.ofConst (((c % 2 ^ k).toNat &&& mask : Nat) : Int))
+      | none => none
+  | none => none
+
 def alignedXor (σ : AState) (rn v : Nat) : Option Lin :=
-  match σ.readX rn with
-  | some l =>
-    if σ.inRange l then
-      match l.norm with
-      | ⟨c, [(.dataBase, 1)]⟩ =>
-        match (List.range 65).find? (fun k => decide (v < 2 ^ k) && entails σ.facts (alignFact k)) with
-        | some k => some (Lin.atomPlus .dataBase (c - c % 2 ^ k + ((c % 2 ^ k).toNat ^^^ v : Nat)))
-        | none => none
-      | _ => none
-    else none
+  match alignedBase σ rn with
+  | some c =>
+    match (List.range 65).find? (fun k => decide (v < 2 ^ k) && entails σ.facts (alignFact k)) with
+    | some k => some (Lin.atomPlus .dataBase (c - c % 2 ^ k + ((c % 2 ^ k).toNat ^^^ v : Nat)))
+    | none => none
   | none => none
 
 def floorWith (σ : AState) (k : Nat) (c : Int) (a x : Atom) (m : Int) : Option Lin :=
@@ -533,6 +530,19 @@ def isImm : Operand → Bool
   | .imm _ => true
   | .reg .. => false
 
+def AState.chunked (σ : AState) (setup : Setup) (kind : AccessKind) (cs : List Chunk) (a : Address) :
+    Option AState :=
+  let e := σ.effective a
+  let after := σ.applyWriteback a e
+  match e.address with
+  | some addr =>
+    if cs.all fun c => setup.accessOk σ.facts kind (addr.addConst c.offset) c.width σ.sp after.sp then
+      some (match kind with
+        | .read => after
+        | .write => cs.foldl (fun σ' c => σ'.afterStore setup (addr.addConst c.offset) c.width none) after)
+    else none
+  | none => none
+
 def symStep (setup : Setup) (i : Instr) (σ : AState) : Option AState :=
   match i with
   | .addSub op setFlags w rd rn operand =>
@@ -622,46 +632,10 @@ def symStep (setup : Setup) (i : Instr) (σ : AState) : Option AState :=
         some (stored.afterStore setup (addr.addConst w.bytes) w.bytes (σ.readX rt2))
       else none
     | none => none
-  | .vecLoad regs bytes a =>
-    let e := σ.effective a
-    let after := σ.applyWriteback a e
-    match e.address with
-    | some addr =>
-      if (vecChunks regs bytes).all fun c =>
-          setup.accessOk σ.facts .read (addr.addConst c.offset) c.width σ.sp after.sp then
-        some after
-      else none
-    | none => none
-  | .vecStore regs bytes a =>
-    let e := σ.effective a
-    let after := σ.applyWriteback a e
-    match e.address with
-    | some addr =>
-      if (vecChunks regs bytes).all fun c =>
-          setup.accessOk σ.facts .write (addr.addConst c.offset) c.width σ.sp after.sp then
-        some ((vecChunks regs bytes).foldl
-          (fun σ' c => σ'.afterStore setup (addr.addConst c.offset) c.width none) after)
-      else none
-    | none => none
-  | .vecLoadElems _ cs a =>
-    let e := σ.effective a
-    let after := σ.applyWriteback a e
-    match e.address with
-    | some addr =>
-      if cs.all fun c => setup.accessOk σ.facts .read (addr.addConst c.offset) c.width σ.sp after.sp then
-        some after
-      else none
-    | none => none
-  | .vecStoreElems cs a =>
-    let e := σ.effective a
-    let after := σ.applyWriteback a e
-    match e.address with
-    | some addr =>
-      if cs.all fun c => setup.accessOk σ.facts .write (addr.addConst c.offset) c.width σ.sp after.sp then
-        some (cs.foldl
-          (fun σ' c => σ'.afterStore setup (addr.addConst c.offset) c.width none) after)
-      else none
-    | none => none
+  | .vecLoad regs bytes a => σ.chunked setup .read (vecChunks regs bytes) a
+  | .vecStore regs bytes a => σ.chunked setup .write (vecChunks regs bytes) a
+  | .vecLoadElems _ cs a => σ.chunked setup .read cs a
+  | .vecStoreElems cs a => σ.chunked setup .write cs a
   | .addSpReg rd rm amount =>
     some (σ.writeXorSp rd (addOpt (σ.readXorSp 31) (σ.offsetLin (.reg rm amount))))
   | .subSpReg rd rm amount =>
