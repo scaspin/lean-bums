@@ -10,19 +10,19 @@ structure Reg where
   isSp : Bool
   deriving Repr
 
+def registerNumber? (digits : List Char) (count : Nat) : Option Nat :=
+  (String.ofList digits).toNat?.filter (· < count)
+
+def namedRegisters : List (String × Reg) :=
+  [("sp", ⟨31, .w64, true⟩), ("wsp", ⟨31, .w32, true⟩), ("xzr", ⟨31, .w64, false⟩),
+   ("wzr", ⟨31, .w32, false⟩), ("lr", ⟨30, .w64, false⟩), ("fp", ⟨29, .w64, false⟩)]
+
 def parseReg (text : String) : Option Reg :=
   let t := text.trimAscii.toString.toLower
-  if t == "sp" then some ⟨31, .w64, true⟩
-  else if t == "wsp" then some ⟨31, .w32, true⟩
-  else if t == "xzr" then some ⟨31, .w64, false⟩
-  else if t == "wzr" then some ⟨31, .w32, false⟩
-  else if t == "lr" then some ⟨30, .w64, false⟩
-  else if t == "fp" then some ⟨29, .w64, false⟩
-  else match t.toList with
-    | 'x' :: digits =>
-      (String.ofList digits).toNat?.bind fun n => if n < 31 then some ⟨n, .w64, false⟩ else none
-    | 'w' :: digits =>
-      (String.ofList digits).toNat?.bind fun n => if n < 31 then some ⟨n, .w32, false⟩ else none
+  (namedRegisters.lookup t).orElse fun _ =>
+    match t.toList with
+    | 'x' :: digits => (registerNumber? digits 31).map (⟨·, .w64, false⟩)
+    | 'w' :: digits => (registerNumber? digits 31).map (⟨·, .w32, false⟩)
     | _ => none
 
 def gpr (text : String) : P Reg :=
@@ -35,10 +35,22 @@ def gprOrSp (text : String) : P Reg :=
   | some r => if r.index == 31 && !r.isSp then throw s!"{text} is the zero register here" else pure r
   | none => throw s!"not a register: {text}"
 
+def hexDigit? (c : Char) : Option Nat :=
+  if c.isDigit then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10) else none
+
+def startsWithDigit (text : String) : Bool := text.toList.head?.any Char.isDigit
+
 inductive Tok where
   | num (n : Int)
   | sym (c : Char)
   deriving Repr, BEq
+
+def numberValue? (text : String) : Option Nat :=
+  if text.startsWith "0x" || text.startsWith "0X" then
+    (text.drop 2).toString.toList.foldl
+      (fun acc d => do pure (16 * (← acc) + (← hexDigit? d.toLower))) (some 0)
+  else text.toNat?
 
 partial def tokenize (cs : List Char) (acc : Array Tok) : P (Array Tok) :=
   match cs with
@@ -46,18 +58,9 @@ partial def tokenize (cs : List Char) (acc : Array Tok) : P (Array Tok) :=
   | c :: rest =>
     if c == ' ' || c == '\t' then tokenize rest acc
     else if c.isDigit then
-      let (digits, rest') := (c :: rest).span fun d => d.isAlphanum
+      let (digits, rest') := (c :: rest).span Char.isAlphanum
       let text := String.ofList digits
-      let value :=
-        if text.startsWith "0x" || text.startsWith "0X" then
-          (text.drop 2).toString.toList.foldl (fun (acc : Option Nat) d =>
-            acc.bind fun a =>
-              let v := if d.isDigit then some (d.toNat - '0'.toNat)
-                else if 'a' ≤ d.toLower && d.toLower ≤ 'f' then some (d.toLower.toNat - 'a'.toNat + 10)
-                else none
-              v.map fun v => 16 * a + v) (some 0)
-        else text.toNat?
-      match value with
+      match numberValue? text with
       | some v => tokenize rest' (acc.push (.num v))
       | none => throw s!"bad number {text}"
     else if "+-*()<>~".contains c then
@@ -67,26 +70,31 @@ partial def tokenize (cs : List Char) (acc : Array Tok) : P (Array Tok) :=
       | _, _ => tokenize rest (acc.push (.sym c))
     else throw s!"unexpected {c} in an immediate"
 
+abbrev Parser := List Tok → P (Int × List Tok)
+
+def sumAndShiftOps : List (Char × (Int → Int → Int)) :=
+  [('+', (· + ·)), ('-', (· - ·)), ('L', fun v w => v * 2 ^ w.toNat), ('R', fun v w => v / 2 ^ w.toNat)]
+
+def productOps : List (Char × (Int → Int → Int)) := [('*', (· * ·))]
+
+partial def leftAssociative (ops : List (Char × (Int → Int → Int))) (operand : Parser) (v : Int) :
+    Parser
+  | .sym c :: ts =>
+    match ops.lookup c with
+    | some f => do
+      let (w, ts) ← operand ts
+      leftAssociative ops operand (f v w) ts
+    | none => pure (v, .sym c :: ts)
+  | ts => pure (v, ts)
+
 mutual
 partial def expr (ts : List Tok) : P (Int × List Tok) := do
   let (v, ts) ← term ts
-  exprRest v ts
-partial def exprRest (v : Int) (ts : List Tok) : P (Int × List Tok) :=
-  match ts with
-  | .sym '+' :: ts => do let (w, ts) ← term ts; exprRest (v + w) ts
-  | .sym '-' :: ts => do let (w, ts) ← term ts; exprRest (v - w) ts
-  | .sym 'L' :: ts => do let (w, ts) ← term ts; exprRest (v * 2 ^ w.toNat) ts
-  | .sym 'R' :: ts => do let (w, ts) ← term ts; exprRest (v / 2 ^ w.toNat) ts
-  | _ => pure (v, ts)
+  leftAssociative sumAndShiftOps term v ts
 partial def term (ts : List Tok) : P (Int × List Tok) := do
   let (v, ts) ← atom ts
-  termRest v ts
-partial def termRest (v : Int) (ts : List Tok) : P (Int × List Tok) :=
-  match ts with
-  | .sym '*' :: ts => do let (w, ts) ← atom ts; termRest (v * w) ts
-  | _ => pure (v, ts)
-partial def atom (ts : List Tok) : P (Int × List Tok) :=
-  match ts with
+  leftAssociative productOps atom v ts
+partial def atom : Parser
   | .num n :: ts => pure (n, ts)
   | .sym '-' :: ts => do let (v, ts) ← atom ts; pure (-v, ts)
   | .sym '~' :: ts => do let (v, ts) ← atom ts; pure (-v - 1, ts)
@@ -107,7 +115,7 @@ def immediate (text : String) : P Int := do
 
 def isImmediate (text : String) : Bool :=
   let t := text.trimAscii.toString
-  t.startsWith "#" || (t.toList.head?.map Char.isDigit |>.getD false)
+  t.startsWith "#" || startsWithDigit t
 
 def splitOperands (text : String) : List String :=
   let (parts, current, _, _) := text.toList.foldl (fun (acc : List String × List Char × Nat × Bool) c =>
@@ -125,28 +133,26 @@ def charLiteral? (text : String) : Option Int :=
   | ['\'', c, '\''] => some c.toNat
   | _ => none
 
-def parseCond (text : String) : Option Cond :=
-  match text.toLower with
-  | "eq" => some .eq | "ne" => some .ne
-  | "cs" | "hs" => some .cs | "cc" | "lo" => some .cc
-  | "mi" => some .mi | "pl" => some .pl | "vs" => some .vs | "vc" => some .vc
-  | "hi" => some .hi | "ls" => some .ls | "ge" => some .ge | "lt" => some .lt
-  | "gt" => some .gt | "le" => some .le | "al" => some .al | "nv" => some .nv
-  | _ => none
+def conditionNames : List (String × Cond) :=
+  [("eq", .eq), ("ne", .ne), ("cs", .cs), ("hs", .cs), ("cc", .cc), ("lo", .cc), ("mi", .mi),
+   ("pl", .pl), ("vs", .vs), ("vc", .vc), ("hi", .hi), ("ls", .ls), ("ge", .ge), ("lt", .lt),
+   ("gt", .gt), ("le", .le), ("al", .al), ("nv", .nv)]
+
+def parseCond (text : String) : Option Cond := conditionNames.lookup text.toLower
 
 def cond (text : String) : P Cond :=
   match parseCond text with
   | some c => pure c
   | none => throw s!"not a condition: {text}"
 
+def shiftNames : List (String × ShiftType) :=
+  [("lsl", .lsl), ("lsr", .lsr), ("asr", .asr), ("ror", .ror)]
+
 def parseShift (text : String) : P (ShiftType × Nat) := do
-  let words := ((text.replace "#" " #").splitOn " ").filter (· ≠ "")
-  match words with
+  match ((text.replace "#" " #").splitOn " ").filter (· ≠ "") with
   | [kind, amount] =>
     let amount ← immediate amount
-    let shift ← match kind.toLower with
-      | "lsl" => pure ShiftType.lsl | "lsr" => pure .lsr | "asr" => pure .asr | "ror" => pure .ror
-      | other => throw s!"not a shift: {other}"
+    let some shift := shiftNames.lookup kind.toLower | throw s!"not a shift: {kind.toLower}"
     pure (shift, amount.toNat)
   | _ => throw s!"bad shift {text}"
 
@@ -159,86 +165,66 @@ def operand (w : Width) (parts : List String) : P Operand := do
     if isImmediate single then pure (.imm (natOf (← immediate single) w))
     else pure (.reg (← gpr single).index .lsl 0)
   | [single, shift] =>
+    let (kind, amount) ← parseShift shift
     if isImmediate single then
-      let (kind, amount) ← parseShift shift
       if kind != .lsl then throw "an immediate shift must be lsl"
       pure (.imm (natOf ((← immediate single) * 2 ^ amount) w))
-    else
-      let (kind, amount) ← parseShift shift
-      pure (.reg (← gpr single).index kind amount)
+    else pure (.reg (← gpr single).index kind amount)
   | _ => throw s!"bad operand {parts}"
 
-def address (parts : List String) : P Address := do
-  match parts with
-  | [inner] =>
+def bracketed (inner : String) : P (List String) := do
+  unless inner.startsWith "[" && inner.endsWith "]" do throw s!"bad address {inner}"
+  pure (splitOperands ((inner.drop 1).dropEnd 1).toString)
+
+def offsetOf (text : String) : P Offset := do
+  if isImmediate text then pure (.imm (← immediate text)) else pure (.reg (← gpr text).index 0)
+
+def address : List String → P Address
+  | [inner] => do
     let inner := inner.trimAscii.toString
     let pre := inner.endsWith "!"
     let inner := if pre then (inner.dropEnd 1).trimAscii.toString else inner
-    unless inner.startsWith "[" && inner.endsWith "]" do throw s!"bad address {inner}"
-    let body := splitOperands ((inner.drop 1).dropEnd 1).toString
     let index := if pre then Index.pre else .offset
-    match body with
+    match ← bracketed inner with
     | [base] => pure ⟨(← gprOrSp base).index, .imm 0, index⟩
-    | [base, off] =>
-      if isImmediate off then pure ⟨(← gprOrSp base).index, .imm (← immediate off), index⟩
-      else pure ⟨(← gprOrSp base).index, .reg (← gpr off).index 0, index⟩
+    | [base, off] => pure ⟨(← gprOrSp base).index, ← offsetOf off, index⟩
     | [base, off, shift] =>
       let (kind, amount) ← parseShift shift
       if kind != .lsl then throw "register offsets use lsl"
       pure ⟨(← gprOrSp base).index, .reg (← gpr off).index amount, index⟩
     | _ => throw s!"bad address {inner}"
-  | [inner, post] =>
+  | [inner, post] => do
     let inner := inner.trimAscii.toString
-    unless inner.startsWith "[" && inner.endsWith "]" do throw s!"bad address {inner}"
-    let body := splitOperands ((inner.drop 1).dropEnd 1).toString
-    match body with
-    | [base] =>
-      if isImmediate post then pure ⟨(← gprOrSp base).index, .imm (← immediate post), .post⟩
-      else pure ⟨(← gprOrSp base).index, .reg (← gpr post).index 0, .post⟩
+    match ← bracketed inner with
+    | [base] => pure ⟨(← gprOrSp base).index, ← offsetOf post, .post⟩
     | _ => throw s!"bad post-indexed address {inner}"
-  | _ => throw s!"bad address {parts}"
+  | parts => throw s!"bad address {parts}"
 
-def loadShape (mnemonic : String) : Option (Nat × Bool) :=
-  match mnemonic with
-  | "ldr" | "ldur" => some (0, false)
-  | "ldrb" | "ldurb" => some (1, false)
-  | "ldrh" | "ldurh" => some (2, false)
-  | "ldrsb" | "ldursb" => some (1, true)
-  | "ldrsh" | "ldursh" => some (2, true)
-  | "ldrsw" | "ldursw" => some (4, true)
-  | _ => none
+def scalarVectorBytes : List (Char × Nat) := [('q', 16), ('d', 8), ('s', 4), ('h', 2), ('b', 1)]
 
-def storeShape (mnemonic : String) : Option Nat :=
-  match mnemonic with
-  | "str" | "stur" => some 0
-  | "strb" | "sturb" => some 1
-  | "strh" | "sturh" => some 2
+def laneBytes : List (String × Nat) := [("b", 1), ("h", 2), ("s", 4), ("d", 8)]
+
+def arrangements : List (String × Nat × Option Nat) :=
+  [("16b", 16, some 1), ("8b", 8, some 1), ("8h", 16, some 2), ("4h", 8, some 2),
+   ("4s", 16, some 4), ("2s", 8, some 4), ("2d", 16, some 8), ("1d", 8, some 8), ("1q", 16, none)]
+
+def elemBytes (arrangement : String) : Option Nat :=
+  let a := arrangement.trimAscii.toString.toLower
+  (laneBytes.lookup a).orElse fun _ => (arrangements.lookup a).bind (·.2)
+
+def vectorNumber? (name : String) : Option Nat :=
+  match name.toList with
+  | 'v' :: digits => registerNumber? digits 32
   | _ => none
 
 def vecScalarReg (text : String) : Option (Nat × Nat) :=
-  let t := text.trimAscii.toString.toLower
-  match t.toList with
-  | c :: digits =>
-    let bytes := match c with
-      | 'q' => some 16 | 'd' => some 8 | 's' => some 4 | 'h' => some 2 | 'b' => some 1
-      | _ => none
-    bytes.bind fun b => (String.ofList digits).toNat?.bind fun n =>
-      if n < 32 then some (n, b) else none
+  match text.trimAscii.toString.toLower.toList with
+  | c :: digits => do pure (← registerNumber? digits 32, ← scalarVectorBytes.lookup c)
   | [] => none
 
 def arrangedReg (text : String) : Option (Nat × Nat) :=
-  let t := text.trimAscii.toString.toLower
-  match t.splitOn "." with
-  | [name, arrangement] =>
-    match name.toList with
-    | 'v' :: digits =>
-      let bytes := match arrangement with
-        | "16b" | "8h" | "4s" | "2d" | "1q" => some 16
-        | "8b" | "4h" | "2s" | "1d" => some 8
-        | _ => none
-      bytes.bind fun b => (String.ofList digits).toNat?.bind fun n =>
-        if n < 32 then some (n, b) else none
-    | _ => none
+  match text.trimAscii.toString.toLower.splitOn "." with
+  | [name, arrangement] => do pure (← vectorNumber? name, (← arrangements.lookup arrangement).1)
   | _ => none
 
 def vecList (text : String) : P (List Nat × Nat) := do
@@ -263,15 +249,16 @@ def vecList (text : String) : P (List Nat × Nat) := do
   | [] => throw "empty register list"
   | (_, bytes) :: _ =>
     unless regs.all (·.2 == bytes) do throw s!"mixed arrangement {t}"
-    unless (regs.map (·.1)).zip ((regs.map (·.1)).drop 1) |>.all (fun (a, b) => b == (a + 1) % 32) do
+    let numbers := regs.map (·.1)
+    unless numbers.zip (numbers.drop 1) |>.all (fun (a, b) => b == (a + 1) % 32) do
       throw s!"registers not consecutive {t}"
-    pure (regs.map (·.1), bytes)
+    pure (numbers, bytes)
 
 def isVecOperand (text : String) : Bool :=
   let t := text.trimAscii.toString.toLower
   t.startsWith "{" || (vecScalarReg t).isSome ||
     (match t.toList with
-      | 'v' :: rest => (rest.head?.map Char.isDigit).getD false
+      | 'v' :: rest => rest.head?.any Char.isDigit
       | _ => false)
 
 def vecComputeMnemonics : List String :=
@@ -289,19 +276,12 @@ def vecComputeMnemonics : List String :=
 
 def vecToGprMnemonics : List String := ["umov", "smov", "mov", "fmov"]
 
-def vecMemory (mnemonic : String) : Option Bool :=
-  match mnemonic with
-  | "ldr" | "ldur" | "ldp" | "ld1" | "ld2" | "ld3" | "ld4" => some false
-  | "str" | "stur" | "stp" | "st1" | "st2" | "st3" | "st4" => some true
-  | _ => none
+def vecLoadMnemonics : List String := ["ldr", "ldur", "ldp", "ld1", "ld2", "ld3", "ld4"]
 
-def elemBytes (arrangement : String) : Option Nat :=
-  match arrangement.trimAscii.toString.toLower with
-  | "b" | "16b" | "8b" => some 1
-  | "h" | "8h" | "4h" => some 2
-  | "s" | "4s" | "2s" => some 4
-  | "d" | "2d" | "1d" => some 8
-  | _ => none
+def vecMemory (mnemonic : String) : Option Bool :=
+  if vecLoadMnemonics.contains mnemonic then some false
+  else if vecLoadMnemonics.any (fun load => "st" ++ (load.drop 2).toString == mnemonic) then some true
+  else none
 
 def listElemBytes (text : String) : Option Nat :=
   let body := text.trimAscii.toString.replace "{" "" |>.replace "}" ""
@@ -309,28 +289,24 @@ def listElemBytes (text : String) : Option Nat :=
   | [_, arrangement] => elemBytes arrangement
   | _ => none
 
-def structChunks (regs : List Nat) (regBytes e : Nat) : List Chunk :=
-  (List.range (regBytes / e)).flatMap fun i =>
-    regs.zipIdx.map fun (r, k) => ⟨r, (i * regs.length + k) * e, 8 * e * i, e⟩
-
 def laneChunk (text : String) : Option Chunk :=
   match text.trimAscii.toString.splitOn "}" with
-  | [reg, lane] =>
-    let reg := reg.replace "{" ""
+  | [reg, lane] => do
     let lane := lane.trimAscii.toString
-    if lane.startsWith "[" && lane.endsWith "]" then
-      (((lane.drop 1).dropEnd 1).toString.toNat?).bind fun index =>
-        match reg.trimAscii.toString.toLower.splitOn "." with
-        | [name, arrangement] =>
-          match name.toList with
-          | 'v' :: digits =>
-            (String.ofList digits).toNat?.bind fun n =>
-              (elemBytes arrangement).bind fun e =>
-                if n < 32 && 8 * e * (index + 1) ≤ 128 then some ⟨n, 0, 8 * e * index, e⟩ else none
-          | _ => none
-        | _ => none
-    else none
+    unless lane.startsWith "[" && lane.endsWith "]" do none
+    let index ← ((lane.drop 1).dropEnd 1).toString.toNat?
+    let [name, arrangement] := (reg.replace "{" "").trimAscii.toString.toLower.splitOn "." | none
+    let n ← vectorNumber? name
+    let e ← elemBytes arrangement
+    if 8 * e * (index + 1) ≤ 128 then some ⟨n, 0, 8 * e * index, e⟩ else none
   | _ => none
+
+def structureList (mnemonic first : String) : P (List Nat × Nat × Nat) := do
+  let (regs, regBytes) ← vecList first
+  let some e := listElemBytes first | throw s!"bad arrangement {first}"
+  unless regs.length == ((mnemonic.drop 2).take 1).toString.toNat! do
+    throw s!"wrong register count {first}"
+  pure (regs, regBytes, e)
 
 def elemInstruction (mnemonic : String) (ops : List String) : P (Option Instr) := do
   match mnemonic, ops with
@@ -342,43 +318,35 @@ def elemInstruction (mnemonic : String) (ops : List String) : P (Option Instr) :
     | none => pure none
   | "ld2", first :: rest | "ld3", first :: rest | "ld4", first :: rest
   | "st2", first :: rest | "st3", first :: rest | "st4", first :: rest =>
-    let (regs, regBytes) ← vecList first
-    let some e := listElemBytes first | throw s!"bad arrangement {first}"
-    let count := (mnemonic.drop 2).toString.toNat!
-    unless regs.length == count do throw s!"wrong register count {first}"
-    let cs := structChunks regs regBytes e
+    let (regs, regBytes, e) ← structureList mnemonic first
+    let cs := (List.range (regBytes / e)).flatMap fun i =>
+      regs.zipIdx.map fun (r, k) => (⟨r, (i * regs.length + k) * e, 8 * e * i, e⟩ : Chunk)
     let a ← address rest
     pure (some (if mnemonic.startsWith "st" then .vecStoreElems cs a else .vecLoadElems regs cs a))
   | "ld1r", first :: rest | "ld2r", first :: rest | "ld3r", first :: rest | "ld4r", first :: rest =>
-    let (regs, regBytes) ← vecList first
-    let some e := listElemBytes first | throw s!"bad arrangement {first}"
-    let count := ((mnemonic.drop 2).take 1).toString.toNat!
-    unless regs.length == count do throw s!"wrong register count {first}"
+    let (regs, regBytes, e) ← structureList mnemonic first
     let cs := regs.zipIdx.flatMap fun (r, k) =>
       (List.range (regBytes / e)).map fun i => (⟨r, k * e, 8 * e * i, e⟩ : Chunk)
     let a ← address rest
     pure (some (.vecLoadElems regs cs a))
   | _, _ => pure none
 
+def vecRegisters (mnemonic first : String) (rest : List String) : P (List Nat × Nat × List String) :=
+  match mnemonic, vecScalarReg first, rest with
+  | "ld1", _, _ | "st1", _, _ => do let (regs, bytes) ← vecList first; pure (regs, bytes, rest)
+  | "ldp", some (a, b), second :: rest | "stp", some (a, b), second :: rest =>
+    match vecScalarReg second with
+    | some (c, b') => if b == b' then pure ([a, c], b, rest) else throw "mixed pair"
+    | none => throw s!"bad pair {first :: second :: rest}"
+  | "ldp", _, _ | "stp", _, _ => throw s!"bad pair {first :: rest}"
+  | _, some (a, b), _ => pure ([a], b, rest)
+  | _, none, _ => throw s!"bad vector register {first}"
+
 def vectorInstruction (mnemonic : String) (ops : List String) : P Instr := do
   if let some i ← elemInstruction mnemonic ops then return i
   match vecMemory mnemonic, ops with
   | some store, first :: rest =>
-    let (regs, bytes, rest) ← match mnemonic with
-      | "ld1" | "st1" =>
-        let (regs, bytes) ← vecList first
-        pure (regs, bytes, rest)
-      | "ldp" | "stp" =>
-        match vecScalarReg first, rest with
-        | some (a, b), second :: rest' =>
-          match vecScalarReg second with
-          | some (c, b') => if b == b' then pure ([a, c], b, rest') else throw "mixed pair"
-          | none => throw s!"bad pair {ops}"
-        | _, _ => throw s!"bad pair {ops}"
-      | _ =>
-        match vecScalarReg first with
-        | some (a, b) => pure ([a], b, rest)
-        | none => throw s!"bad vector register {first}"
+    let (regs, bytes, rest) ← vecRegisters mnemonic first rest
     let a ← address rest
     pure (if store then .vecStore regs bytes a else .vecLoad regs bytes a)
   | _, first :: _ =>
@@ -391,211 +359,209 @@ def vectorInstruction (mnemonic : String) (ops : List String) : P Instr := do
       else throw s!"unsupported vector instruction {mnemonic}"
   | _, [] => throw s!"bad vector instruction {mnemonic}"
 
+inductive Family where
+  | addSub (op : AddSubOp) (setFlags : Bool)
+  | compare (op : AddSubOp)
+  | negate (setFlags : Bool)
+  | addSubCarry (op : AddSubOp) (setFlags : Bool)
+  | negateCarry (setFlags : Bool)
+  | logical (op : LogicalOp) (setFlags : Bool)
+  | condSel (op : CondSelOp)
+  | condSet (op : CondSelOp)
+  | condUnary (op : CondSelOp)
+  | condCmp (negated : Bool)
+  | mul (negated : Bool)
+  | mulAdd (subtract : Bool)
+  | mulHigh (signed : Bool)
+  | shift (shift : ShiftType) (registerAmount : Bool)
+  | bitfield (signed : Bool)
+  | load (bytes : Option Nat) (signed : Bool)
+  | store (bytes : Option Nat)
+  | branchCond (cond : Cond)
+
+def accessSuffixes : List (String × Option Nat × Bool) :=
+  [("", none, false), ("b", some 1, false), ("h", some 2, false),
+   ("sb", some 1, true), ("sh", some 2, true), ("sw", some 4, true)]
+
+def families : List (String × Family) :=
+  [("add", .addSub .add false), ("adds", .addSub .add true),
+   ("sub", .addSub .sub false), ("subs", .addSub .sub true),
+   ("cmn", .compare .add), ("cmp", .compare .sub),
+   ("neg", .negate false), ("negs", .negate true),
+   ("adc", .addSubCarry .add false), ("adcs", .addSubCarry .add true),
+   ("sbc", .addSubCarry .sub false), ("sbcs", .addSubCarry .sub true),
+   ("ngc", .negateCarry false), ("ngcs", .negateCarry true),
+   ("and", .logical .and false), ("ands", .logical .and true), ("orr", .logical .orr false),
+   ("eor", .logical .eor false), ("bic", .logical .bic false), ("bics", .logical .bic true),
+   ("orn", .logical .orn false), ("eon", .logical .eon false),
+   ("csel", .condSel .csel), ("csinc", .condSel .csinc),
+   ("csinv", .condSel .csinv), ("csneg", .condSel .csneg),
+   ("cset", .condSet .csinc), ("csetm", .condSet .csinv),
+   ("cinc", .condUnary .csinc), ("cinv", .condUnary .csinv), ("cneg", .condUnary .csneg),
+   ("ccmp", .condCmp false), ("ccmn", .condCmp true),
+   ("mul", .mul false), ("mneg", .mul true), ("madd", .mulAdd false), ("msub", .mulAdd true),
+   ("umulh", .mulHigh false), ("smulh", .mulHigh true),
+   ("ubfx", .bitfield false), ("sbfx", .bitfield true)] ++
+  shiftNames.flatMap (fun (name, s) => [(name, .shift s false), (name ++ "v", .shift s true)]) ++
+  accessSuffixes.flatMap (fun (suffix, bytes, signed) =>
+    [("ldr" ++ suffix, .load bytes signed), ("ldur" ++ suffix, .load bytes signed)]) ++
+  (accessSuffixes.filter (!·.2.2)).flatMap (fun (suffix, bytes, _) =>
+    [("str" ++ suffix, .store bytes), ("stur" ++ suffix, .store bytes)])
+
 def branchCondition (mnemonic : String) : Option Cond :=
   if mnemonic.startsWith "b." then parseCond (mnemonic.drop 2).toString
   else if mnemonic.length == 3 && mnemonic.startsWith "b" && mnemonic != "bic" then
     parseCond (mnemonic.drop 1).toString
   else none
 
-def instruction (labels : String → Option Nat) (mnemonic : String) (ops : List String) :
-    P Instr := do
-  let target (name : String) : P Nat :=
-    match labels name.trimAscii.toString with
-    | some t => pure t
-    | none => throw s!"unknown label {name}"
-  if ops.any isVecOperand then return ← vectorInstruction mnemonic ops
-  match mnemonic, ops with
-  | "nop", [] => pure .nop
-  | "ret", [] => pure .ret
-  | "ret", ["x30"] => pure .ret
-  | "b", [l] => pure (.branch (← target l))
-  | "cbz", [r, l] => let r ← gpr r; pure (.compareBranch false r.width r.index (← target l))
-  | "cbnz", [r, l] => let r ← gpr r; pure (.compareBranch true r.width r.index (← target l))
-  | "tbz", [r, b, l] => pure (.testBranch false (← gpr r).index (← immediate b).toNat (← target l))
-  | "tbnz", [r, b, l] => pure (.testBranch true (← gpr r).index (← immediate b).toNat (← target l))
-  | m@"add", rd :: rn :: rest | m@"adds", rd :: rn :: rest
-  | m@"sub", rd :: rn :: rest | m@"subs", rd :: rn :: rest =>
-    let op := if m.startsWith "add" then AddSubOp.add else .sub
-    let setFlags := m.endsWith "s"
-    let isImm := match rest with
-      | first :: _ => isImmediate first
-      | [] => false
-    if isImm then
+def family? (mnemonic : String) : Option Family :=
+  (families.lookup mnemonic).orElse fun _ => (branchCondition mnemonic).map .branchCond
+
+def labelTarget (labels : String → Option Nat) (name : String) : P Nat :=
+  match labels name.trimAscii.toString with
+  | some t => pure t
+  | none => throw s!"unknown label {name}"
+
+def startsWithImmediate (ops : List String) : Bool := ops.head?.any isImmediate
+
+def gpr2 (rd rn : String) : P (Reg × Nat) := do pure (← gpr rd, (← gpr rn).index)
+
+def gpr3 (rd rn rm : String) : P (Reg × Nat × Nat) := do
+  pure (← gpr rd, (← gpr rn).index, (← gpr rm).index)
+
+def instruction (labels : String → Option Nat) (m : String) (ops : List String) : P Instr := do
+  if ops.any isVecOperand then return ← vectorInstruction m ops
+  let target := labelTarget labels
+  match m, family? m, ops with
+  | "nop", _, [] => pure .nop
+  | "ret", _, [] | "ret", _, ["x30"] => pure .ret
+  | "b", _, [l] => pure (.branch (← target l))
+  | "cbz", _, [r, l] | "cbnz", _, [r, l] =>
+    let r ← gpr r
+    pure (.compareBranch (m == "cbnz") r.width r.index (← target l))
+  | "tbz", _, [r, b, l] | "tbnz", _, [r, b, l] =>
+    pure (.testBranch (m == "tbnz") (← gpr r).index (← immediate b).toNat (← target l))
+  | _, some (.addSub op setFlags), rd :: rn :: rest =>
+    if startsWithImmediate rest then
       let rd ← if setFlags then gpr rd else gprOrSp rd
       let rn ← gprOrSp rn
       pure (.addSub op setFlags rd.width rd.index rn.index (← operand rd.width rest))
     else if (parseReg rn).any (·.isSp) then
       let rd ← gprOrSp rd
       if setFlags then throw s!"unsupported {m} from sp"
-      match ← operand .w64 rest with
-      | .reg index .lsl amount =>
-        pure (if op == .add then .addSpReg rd.index index amount else .subSpReg rd.index index amount)
-      | _ => throw s!"unsupported operand for {m} from sp"
+      match ← operand .w64 rest, op with
+      | .reg index .lsl amount, .add => pure (.addSpReg rd.index index amount)
+      | .reg index .lsl amount, .sub => pure (.subSpReg rd.index index amount)
+      | _, _ => throw s!"unsupported operand for {m} from sp"
     else
-      let rd ← gpr rd
-      pure (.addSub op setFlags rd.width rd.index (← gpr rn).index (← operand rd.width rest))
-  | m@"cmp", rn :: rest | m@"cmn", rn :: rest =>
-    let op := if m == "cmn" then AddSubOp.add else .sub
-    let isImm := rest.head?.map isImmediate |>.getD false
-    let rn ← if isImm then gprOrSp rn else gpr rn
+      let (rd, rn) ← gpr2 rd rn
+      pure (.addSub op setFlags rd.width rd.index rn (← operand rd.width rest))
+  | _, some (.compare op), rn :: rest =>
+    let rn ← if startsWithImmediate rest then gprOrSp rn else gpr rn
     pure (.addSub op true rn.width 31 rn.index (← operand rn.width rest))
-  | m@"neg", rd :: rest | m@"negs", rd :: rest =>
+  | _, some (.negate setFlags), rd :: rest =>
     let rd ← gpr rd
-    pure (.addSub .sub (m == "negs") rd.width rd.index 31 (← operand rd.width rest))
-  | m@"adc", [rd, rn, rm] | m@"adcs", [rd, rn, rm] | m@"sbc", [rd, rn, rm] | m@"sbcs", [rd, rn, rm] =>
+    pure (.addSub .sub setFlags rd.width rd.index 31 (← operand rd.width rest))
+  | _, some (.addSubCarry op setFlags), [rd, rn, rm] =>
+    let (rd, rn, rm) ← gpr3 rd rn rm
+    pure (.addSubCarry op setFlags rd.width rd.index rn rm)
+  | _, some (.negateCarry setFlags), [rd, rm] =>
+    let (rd, rm) ← gpr2 rd rm
+    pure (.addSubCarry .sub setFlags rd.width rd.index 31 rm)
+  | _, some (.logical op setFlags), rd :: rn :: rest =>
+    let rd ← if startsWithImmediate rest && !setFlags then gprOrSp rd else gpr rd
+    pure (.logical op setFlags rd.width rd.index (← gpr rn).index (← operand rd.width rest))
+  | "tst", _, rn :: rest =>
+    let rn ← gpr rn
+    pure (.logical .and true rn.width 31 rn.index (← operand rn.width rest))
+  | "mvn", _, rd :: rest =>
     let rd ← gpr rd
-    let op := if m.startsWith "adc" then AddSubOp.add else .sub
-    pure (.addSubCarry op (m.endsWith "s") rd.width rd.index (← gpr rn).index (← gpr rm).index)
-  | m@"ngc", [rd, rm] | m@"ngcs", [rd, rm] =>
+    pure (.logical .orn false rd.width rd.index 31 (← operand rd.width rest))
+  | "mov", _, [rd, src] =>
+    if isImmediate src then
+      let rd ← gpr rd
+      pure (.movz rd.width rd.index (natOf (← immediate src) rd.width))
+    else
+      match parseReg rd, parseReg src with
+      | some d, some s =>
+        if d.isSp || s.isSp then pure (.addSub .add false d.width d.index s.index (.imm 0))
+        else pure (.logical .orr false d.width d.index 31 (.reg s.index .lsl 0))
+      | _, _ => throw s!"bad mov {ops}"
+  | "movz", _, rd :: rest | "movn", _, rd :: rest =>
     let rd ← gpr rd
-    pure (.addSubCarry .sub (m == "ngcs") rd.width rd.index 31 (← gpr rm).index)
-  | m, rd :: rn :: rest =>
-    match m with
-    | "and" | "ands" | "orr" | "eor" | "bic" | "bics" | "orn" | "eon" =>
-      let op := match m with
-        | "and" | "ands" => LogicalOp.and | "orr" => .orr | "eor" => .eor
-        | "bic" | "bics" => .bic | "orn" => .orn | _ => .eon
-      let setFlags := m == "ands" || m == "bics"
-      let isImm := rest.head?.map isImmediate |>.getD false
-      let rd ← if isImm && !setFlags then gprOrSp rd else gpr rd
-      pure (.logical op setFlags rd.width rd.index (← gpr rn).index (← operand rd.width rest))
-    | _ => other m (rd :: rn :: rest)
-  | m, ops => other m ops
-where
-  other (m : String) (ops : List String) : P Instr := do
-    let target (name : String) : P Nat :=
-      match labels name.trimAscii.toString with
-      | some t => pure t
-      | none => throw s!"unknown label {name}"
-    match m, ops with
-    | "tst", rn :: rest =>
-      let rn ← gpr rn
-      pure (.logical .and true rn.width 31 rn.index (← operand rn.width rest))
-    | "mvn", rd :: rest =>
-      let rd ← gpr rd
-      pure (.logical .orn false rd.width rd.index 31 (← operand rd.width rest))
-    | "mov", [rd, src] =>
-      if isImmediate src then
-        let rd ← gpr rd
-        pure (.movz rd.width rd.index (natOf (← immediate src) rd.width))
-      else
-        let d := parseReg rd
-        let s := parseReg src
-        match d, s with
-        | some d, some s =>
-          if d.isSp || s.isSp then pure (.addSub .add false d.width d.index s.index (.imm 0))
-          else pure (.logical .orr false d.width d.index 31 (.reg s.index .lsl 0))
-        | _, _ => throw s!"bad mov {ops}"
-    | "movz", rd :: rest =>
-      let rd ← gpr rd
-      match ← operand rd.width rest with
-      | .imm v => pure (.movz rd.width rd.index v)
-      | _ => throw "movz needs an immediate"
-    | "movn", rd :: rest =>
-      let rd ← gpr rd
-      match ← operand rd.width rest with
-      | .imm v => pure (.movz rd.width rd.index (natOf (-(v : Int) - 1) rd.width))
-      | _ => throw "movn needs an immediate"
-    | "movk", [rd, v] =>
-      let rd ← gpr rd
-      pure (.movk rd.width rd.index (← immediate v).toNat 0)
-    | "movk", [rd, v, shift] =>
-      let rd ← gpr rd
-      let (_, amount) ← parseShift shift
-      pure (.movk rd.width rd.index (← immediate v).toNat amount)
-    | "csel", [rd, rn, rm, c] | "csinc", [rd, rn, rm, c]
-    | "csinv", [rd, rn, rm, c] | "csneg", [rd, rn, rm, c] =>
-      let op := match m with
-        | "csel" => CondSelOp.csel | "csinc" => .csinc | "csinv" => .csinv | _ => .csneg
-      let rd ← gpr rd
-      pure (.condSel op rd.width rd.index (← gpr rn).index (← gpr rm).index (← cond c))
-    | "cset", [rd, c] =>
-      let rd ← gpr rd
-      pure (.condSel .csinc rd.width rd.index 31 31 (← cond c).invert)
-    | "csetm", [rd, c] =>
-      let rd ← gpr rd
-      pure (.condSel .csinv rd.width rd.index 31 31 (← cond c).invert)
-    | "cinc", [rd, rn, c] | "cinv", [rd, rn, c] | "cneg", [rd, rn, c] =>
-      let op := match m with | "cinc" => CondSelOp.csinc | "cinv" => .csinv | _ => .csneg
-      let rd ← gpr rd
-      let rn ← gpr rn
-      pure (.condSel op rd.width rd.index rn.index rn.index (← cond c).invert)
-    | "ccmp", [rn, op, nzcv, c] | "ccmn", [rn, op, nzcv, c] =>
-      let rn ← gpr rn
-      pure (.condCmp (m == "ccmn") rn.width rn.index (← operand rn.width [op])
-        (← immediate nzcv).toNat (← cond c))
-    | "mul", [rd, rn, rm] | "mneg", [rd, rn, rm] =>
-      let rd ← gpr rd
-      pure (.mulAdd (m == "mneg") rd.width rd.index (← gpr rn).index (← gpr rm).index 31)
-    | "madd", [rd, rn, rm, ra] | "msub", [rd, rn, rm, ra] =>
-      let rd ← gpr rd
-      pure (.mulAdd (m == "msub") rd.width rd.index (← gpr rn).index (← gpr rm).index
-        (← gpr ra).index)
-    | "rev", [rd, rn] =>
-      let rd ← gpr rd
-      pure (.reverseBytes (rd.width.bits / 8) rd.width rd.index (← gpr rn).index)
-    | "rev16", [rd, rn] =>
-      let rd ← gpr rd
-      pure (.reverseBytes 2 rd.width rd.index (← gpr rn).index)
-    | "rev32", [rd, rn] =>
-      let rd ← gpr rd
-      if rd.width = .w32 then throw "rev32 needs an x register"
-      pure (.reverseBytes 4 rd.width rd.index (← gpr rn).index)
-    | "rbit", [rd, rn] =>
-      let rd ← gpr rd
-      pure (.reverseBits rd.width rd.index (← gpr rn).index)
-    | "clz", [rd, rn] =>
-      let rd ← gpr rd
-      pure (.countLeadingZeros rd.width rd.index (← gpr rn).index)
-    | "umulh", [rd, rn, rm] => pure (.mulHigh false (← gpr rd).index (← gpr rn).index (← gpr rm).index)
-    | "smulh", [rd, rn, rm] => pure (.mulHigh true (← gpr rd).index (← gpr rn).index (← gpr rm).index)
-    | "lsl", [rd, rn, amount] | "lsr", [rd, rn, amount] | "asr", [rd, rn, amount]
-    | "ror", [rd, rn, amount] =>
-      let shift := match m with
-        | "lsl" => ShiftType.lsl | "lsr" => .lsr | "asr" => .asr | _ => .ror
-      let rd ← gpr rd
-      let rn ← gpr rn
-      if isImmediate amount then
-        let k := (← immediate amount).toNat
-        if k ≥ rd.width.bits then throw s!"shift {k} out of range"
-        pure (.logical .orr false rd.width rd.index 31 (.reg rn.index shift k))
-      else pure (.shiftVar shift rd.width rd.index rn.index (← gpr amount).index)
-    | "lslv", [rd, rn, rm] | "lsrv", [rd, rn, rm] | "asrv", [rd, rn, rm] | "rorv", [rd, rn, rm] =>
-      let shift := match m with
-        | "lslv" => ShiftType.lsl | "lsrv" => .lsr | "asrv" => .asr | _ => .ror
-      let rd ← gpr rd
-      pure (.shiftVar shift rd.width rd.index (← gpr rn).index (← gpr rm).index)
-    | "sbfx", [rd, rn, lsb, width] | "ubfx", [rd, rn, lsb, width] =>
-      let rd ← gpr rd
-      let lsb := (← immediate lsb).toNat
-      let width := (← immediate width).toNat
-      if width == 0 || lsb + width > rd.width.bits then throw s!"bad bitfield {lsb} {width}"
-      pure (.bitfield (m == "sbfx") rd.width rd.index (← gpr rn).index lsb width)
-    | "extr", [rd, rn, rm, lsb] =>
-      let rd ← gpr rd
-      pure (.extr rd.width rd.index (← gpr rn).index (← gpr rm).index (← immediate lsb).toNat)
-    | "ldp", rt :: rt2 :: rest =>
-      let rt ← gpr rt
-      pure (.loadPair rt.width rt.index (← gpr rt2).index (← address rest))
-    | "stp", rt :: rt2 :: rest =>
-      let rt ← gpr rt
-      pure (.storePair rt.width rt.index (← gpr rt2).index (← address rest))
-    | m, rt :: rest =>
-      match loadShape m, storeShape m, branchCondition m with
-      | some (bytes, signed), _, _ =>
-        let rt ← gpr rt
-        let bytes := if bytes == 0 then rt.width.bytes else bytes
-        pure (.load bytes signed rt.width rt.index (← address rest))
-      | _, some bytes, _ =>
-        let rt ← gpr rt
-        let bytes := if bytes == 0 then rt.width.bytes else bytes
-        pure (.store bytes rt.index (← address rest))
-      | _, _, some c =>
-        match rest with
-        | [] => pure (.branchCond c (← target rt))
-        | _ => throw s!"bad branch {m} {ops}"
-      | _, _, _ => throw s!"unsupported instruction {m} {ops}"
-    | m, ops => throw s!"unsupported instruction {m} {ops}"
+    match ← operand rd.width rest with
+    | .imm v => pure (.movz rd.width rd.index (if m == "movn" then natOf (-(v : Int) - 1) rd.width else v))
+    | _ => throw s!"{m} needs an immediate"
+  | "movk", _, [rd, v] =>
+    let rd ← gpr rd
+    pure (.movk rd.width rd.index (← immediate v).toNat 0)
+  | "movk", _, [rd, v, shift] =>
+    let rd ← gpr rd
+    let (_, amount) ← parseShift shift
+    pure (.movk rd.width rd.index (← immediate v).toNat amount)
+  | _, some (.condSel op), [rd, rn, rm, c] =>
+    let (rd, rn, rm) ← gpr3 rd rn rm
+    pure (.condSel op rd.width rd.index rn rm (← cond c))
+  | _, some (.condSet op), [rd, c] =>
+    let rd ← gpr rd
+    pure (.condSel op rd.width rd.index 31 31 (← cond c).invert)
+  | _, some (.condUnary op), [rd, rn, c] =>
+    let (rd, rn) ← gpr2 rd rn
+    pure (.condSel op rd.width rd.index rn rn (← cond c).invert)
+  | _, some (.condCmp negated), [rn, op, nzcv, c] =>
+    let rn ← gpr rn
+    pure (.condCmp negated rn.width rn.index (← operand rn.width [op]) (← immediate nzcv).toNat (← cond c))
+  | _, some (.mul negated), [rd, rn, rm] =>
+    let (rd, rn, rm) ← gpr3 rd rn rm
+    pure (.mulAdd negated rd.width rd.index rn rm 31)
+  | _, some (.mulAdd subtract), [rd, rn, rm, ra] =>
+    let (rd, rn, rm) ← gpr3 rd rn rm
+    pure (.mulAdd subtract rd.width rd.index rn rm (← gpr ra).index)
+  | _, some (.mulHigh signed), [rd, rn, rm] =>
+    let (rd, rn, rm) ← gpr3 rd rn rm
+    pure (.mulHigh signed rd.index rn rm)
+  | "rev", _, [rd, rn] | "rev16", _, [rd, rn] =>
+    let (rd, rn) ← gpr2 rd rn
+    pure (.reverseBytes (if m == "rev" then rd.width.bytes else 2) rd.width rd.index rn)
+  | "rev32", _, [rd, rn] =>
+    let rd ← gpr rd
+    if rd.width = .w32 then throw "rev32 needs an x register"
+    pure (.reverseBytes 4 rd.width rd.index (← gpr rn).index)
+  | "rbit", _, [rd, rn] =>
+    let (rd, rn) ← gpr2 rd rn
+    pure (.reverseBits rd.width rd.index rn)
+  | "clz", _, [rd, rn] =>
+    let (rd, rn) ← gpr2 rd rn
+    pure (.countLeadingZeros rd.width rd.index rn)
+  | _, some (.shift shift registerAmount), [rd, rn, amount] =>
+    let (rd, rn) ← gpr2 rd rn
+    if isImmediate amount && !registerAmount then
+      let k := (← immediate amount).toNat
+      if k ≥ rd.width.bits then throw s!"shift {k} out of range"
+      pure (.logical .orr false rd.width rd.index 31 (.reg rn shift k))
+    else pure (.shiftVar shift rd.width rd.index rn (← gpr amount).index)
+  | _, some (.bitfield signed), [rd, rn, lsb, width] =>
+    let rd ← gpr rd
+    let lsb := (← immediate lsb).toNat
+    let width := (← immediate width).toNat
+    if width == 0 || lsb + width > rd.width.bits then throw s!"bad bitfield {lsb} {width}"
+    pure (.bitfield signed rd.width rd.index (← gpr rn).index lsb width)
+  | "extr", _, [rd, rn, rm, lsb] =>
+    let (rd, rn, rm) ← gpr3 rd rn rm
+    pure (.extr rd.width rd.index rn rm (← immediate lsb).toNat)
+  | "ldp", _, rt :: rt2 :: rest | "stp", _, rt :: rt2 :: rest =>
+    let (rt, rt2) ← gpr2 rt rt2
+    let a ← address rest
+    pure (if m == "ldp" then .loadPair rt.width rt.index rt2 a else .storePair rt.width rt.index rt2 a)
+  | _, some (.load bytes signed), rt :: rest =>
+    let rt ← gpr rt
+    pure (.load (bytes.getD rt.width.bytes) signed rt.width rt.index (← address rest))
+  | _, some (.store bytes), rt :: rest =>
+    let rt ← gpr rt
+    pure (.store (bytes.getD rt.width.bytes) rt.index (← address rest))
+  | _, some (.branchCond c), [l] => pure (.branchCond c (← target l))
+  | _, some (.branchCond _), _ :: _ :: _ => throw s!"bad branch {m} {ops}"
+  | _, _, _ => throw s!"unsupported instruction {m} {ops}"
 
 structure Line where
   number : Nat
@@ -632,13 +598,9 @@ structure Parsed where
 def mnemonicAndOperands (text : String) : String × List String :=
   match text.splitOn " " |>.filter (· ≠ "") with
   | [] => ("", [])
-  | m :: rest =>
-    let m := m.trimAscii.toString
-    let (m, rest) := match m.splitOn "\t" with
-      | [single] => (single, String.intercalate " " rest)
-      | first :: more => (first, String.intercalate " " (more ++ rest))
-      | [] => (m, String.intercalate " " rest)
-    (m.toLower, splitOperands rest)
+  | word :: rest =>
+    let pieces := word.trimAscii.toString.splitOn "\t"
+    (pieces.head!.toLower, splitOperands (" ".intercalate (pieces.tail ++ rest)))
 
 def mentions (text part : String) : Bool := (text.splitOn part).length > 1
 
@@ -653,44 +615,41 @@ def littleEndian (value : Int) (bytes : Nat) : List UInt8 :=
   let v := (value % (2 ^ (8 * bytes) : Int)).toNat
   (List.range bytes).map fun k => (v / 2 ^ (8 * k) % 256).toUInt8
 
+def tableWidths : List (String × Nat) :=
+  [(".quad", 8), (".xword", 8), (".dword", 8), (".long", 4), (".word", 4), (".int", 4),
+   (".short", 2), (".hword", 2), (".byte", 1)]
+
+def isTableDirective (text : String) : Bool :=
+  tableWidths.any fun (d, _) => text == d || text.startsWith (d ++ " ")
+
+def directiveParts (directive : String) : String × String :=
+  match directive.trimAscii.toString.splitOn " " with
+  | first :: more => (first, " ".intercalate more)
+  | [] => ("", "")
+
+def alignmentStep? (directive : String) : P (Option Nat) := do
+  let (name, rest) := directiveParts directive
+  if name == ".align" || name == ".p2align" then pure (some (2 ^ (← immediate rest).toNat))
+  else if name == ".balign" then pure (some (← immediate rest).toNat)
+  else pure none
+
+def padding (step offset : Nat) : List UInt8 :=
+  List.replicate ((step - offset % step) % step) 0
+
 def dataBytes (directive : String) (offset : Nat) : P (Option (List UInt8)) := do
-  let words := directive.trimAscii.toString
-  let (name, rest) := match words.splitOn " " with
-    | first :: more => (first, String.intercalate " " more)
-    | [] => ("", "")
-  let width := match name with
-    | ".quad" | ".xword" | ".dword" => some 8
-    | ".long" | ".word" | ".int" => some 4
-    | ".short" | ".hword" => some 2
-    | ".byte" => some 1
-    | _ => none
-  match width with
+  let (name, rest) := directiveParts directive
+  match tableWidths.lookup name with
   | some w =>
     let values ← (splitOperands rest).mapM fun v => match charLiteral? v with
       | some c => pure c
       | none => immediate v
     pure (some (values.flatMap (littleEndian · w)))
-  | none =>
-    if name == ".align" || name == ".p2align" then
-      let k := (← immediate rest).toNat
-      let step := 2 ^ k
-      pure (some (List.replicate ((step - offset % step) % step) 0))
-    else if name == ".balign" then
-      let step := (← immediate rest).toNat
-      pure (some (List.replicate ((step - offset % step) % step) 0))
-    else pure none
+  | none => pure ((← alignmentStep? directive).map (padding · offset))
 
 def alignExponent (directive : String) : P Nat := do
-  let words := directive.trimAscii.toString
-  let (name, rest) := match words.splitOn " " with
-    | first :: more => (first, String.intercalate " " more)
-    | [] => ("", "")
-  if name == ".align" || name == ".p2align" then
-    pure (← immediate rest).toNat
-  else if name == ".balign" then
-    let step := (← immediate rest).toNat
-    pure (if 2 ^ step.log2 = step then step.log2 else 0)
-  else pure 0
+  match ← alignmentStep? directive with
+  | some step => pure (if 2 ^ step.log2 = step then step.log2 else 0)
+  | none => pure 0
 
 def splitReference (text : String) (marker : String) : Option (String × String) :=
   match text.trimAscii.toString.splitOn marker with
@@ -705,19 +664,28 @@ def dataReference (dataLabels : String → Option Nat) (text : String) (page : B
     else (splitReference t "@PAGEOFF").orElse fun _ =>
       if t.startsWith ":lo12:" then some ((t.drop 6).toString, "") else none
   let parts := parts.orElse fun _ =>
-    if page && !t.startsWith "#" && !(t.toList.head?.map Char.isDigit |>.getD false)
-    then some (t, "") else none
+    if page && !t.startsWith "#" && !startsWithDigit t then some (t, "") else none
   parts.bind fun (label, addend) =>
     (dataLabels label).map fun base => do
       let extra ← if addend.isEmpty then pure 0 else immediate ("0" ++ addend)
       pure (base + extra)
 
-def isTableDirective (text : String) : Bool :=
-  [".quad", ".xword", ".dword", ".long", ".word", ".int", ".short", ".hword", ".byte"].any fun d =>
-    text == d || text.startsWith (d ++ " ")
+def dataInstruction? (labels dataLabels : String → Option Nat) (m : String) (ops : List String) :
+    Option (P Instr) :=
+  match m, ops with
+  | "bl", [l] => some (match labels l with
+    | some t => pure (.call t)
+    | none => throw s!"unknown call target {l}")
+  | "adrp", [rd, ref] => (dataReference dataLabels ref true).map fun off => do
+    pure (.adrp (← gpr rd).index (← off))
+  | "mrs", [rd, reg] => some (do pure (.sysRead (← gpr rd).index s!"mrs {reg}"))
+  | "adr", [rd, ref] => (dataLabels ref.trimAscii.toString).map fun off => do
+    pure (.adr (← gpr rd).index off)
+  | "add", [rd, rn, ref] => (dataReference dataLabels ref false).map fun off => do
+    pure (.addPageOffset (← gprOrSp rd).index (← gprOrSp rn).index (← off))
+  | _, _ => none
 
 def parse (source : String) : P Parsed := do
-  let stmts := statements source
   let mut labels : List (String × Nat) := []
   let mut dataLabels : List (String × Nat) := []
   let mut data : Array UInt8 := #[]
@@ -726,7 +694,7 @@ def parse (source : String) : P Parsed := do
   let mut dataAlign := 0
   let mut textLabelsSinceBody : List String := []
   let mut textAlignSinceBody : Option Nat := none
-  for s in stmts do
+  for s in statements source do
     let mut text := s.text
     repeat
       match labelOf text with
@@ -743,22 +711,16 @@ def parse (source : String) : P Parsed := do
       | some flag => inData := flag
       | none =>
         if inData then
-          match ← dataBytes text data.size with
-          | some bytes => data := data ++ bytes.toArray
-          | none => pure ()
+          data := data ++ ((← dataBytes text data.size).getD []).toArray
           dataAlign := max dataAlign (← alignExponent text)
         else if isTableDirective text then
           if let some k := textAlignSinceBody then
-            match ← dataBytes s!".p2align {k}" data.size with
-            | some pad => data := data ++ pad.toArray
-            | none => pure ()
+            data := data ++ (padding (2 ^ k) data.size).toArray
             dataAlign := max dataAlign k
             textAlignSinceBody := none
           dataLabels := dataLabels ++ textLabelsSinceBody.map (·, data.size)
           textLabelsSinceBody := []
-          match ← dataBytes text data.size with
-          | some bytes => data := data ++ bytes.toArray
-          | none => pure ()
+          data := data ++ ((← dataBytes text data.size).getD []).toArray
         else
           let k ← alignExponent text
           if k > 0 then textAlignSinceBody := some (max k (textAlignSinceBody.getD 0))
@@ -767,28 +729,13 @@ def parse (source : String) : P Parsed := do
     textLabelsSinceBody := []
     textAlignSinceBody := none
     bodies := bodies.push ⟨s.number, text⟩
-  let lookup := fun (name : String) => (labels.find? (·.1 == name)).map (·.2)
-  let dataLookup := fun (name : String) => (dataLabels.find? (·.1 == name)).map (·.2)
+  let lookup := fun (name : String) => labels.lookup name
+  let dataLookup := fun (name : String) => dataLabels.lookup name
   let mut program := #[]
   let mut unsupported := []
   for b in bodies do
     let (m, ops) := mnemonicAndOperands b.text
-    let special : Option (P Instr) := match m, ops with
-      | "bl", [l] => some (match lookup l with
-        | some t => pure (.call t)
-        | none => throw s!"unknown call target {l}")
-      | "adrp", [rd, ref] => (dataReference dataLookup ref true).map fun off => do
-        pure (.adrp (← gpr rd).index (← off))
-      | "mrs", [rd, reg] => some (do pure (.sysRead (← gpr rd).index s!"mrs {reg}"))
-      | "adr", [rd, ref] => (dataLookup ref.trimAscii.toString).map fun off => do
-        pure (.adr (← gpr rd).index off)
-      | "add", [rd, rn, ref] => (dataReference dataLookup ref false).map fun off => do
-        pure (.addPageOffset (← gprOrSp rd).index (← gprOrSp rn).index (← off))
-      | _, _ => none
-    let result := match special with
-      | some r => r
-      | none => instruction lookup m ops
-    match result with
+    match (dataInstruction? lookup dataLookup m ops).getD (instruction lookup m ops) with
     | .ok i => program := program.push i
     | .error e =>
       program := program.push (.unknown b.text)
@@ -796,6 +743,6 @@ def parse (source : String) : P Parsed := do
   return ⟨program, bodies.map (·.number), labels, dataLabels, data, unsupported, dataAlign⟩
 
 def Parsed.entry (p : Parsed) (symbol : String) : Option Nat :=
-  ((p.labels.find? (·.1 == symbol)).orElse fun _ => p.labels.find? (·.1 == "_" ++ symbol)).map (·.2)
+  (p.labels.lookup symbol).orElse fun _ => p.labels.lookup ("_" ++ symbol)
 
 end ClamsArm.Parse

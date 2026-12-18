@@ -31,8 +31,6 @@ namespace Contract
 
 variable (c : Contract) (θ : Valuation) (m : MachineView)
 
-def regionBase (name : String) : Int := θ name
-
 def regionLength (name : String) : Option Int :=
   (c.regions.reverse.find? (·.name = name)).bind (·.length.eval θ)
 

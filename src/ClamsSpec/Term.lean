@@ -96,37 +96,9 @@ def Rel.holds : Rel → Int → Int → Bool
   | .eq, a, b => decide (a = b)
   | .ne, a, b => decide (a ≠ b)
 
-def Rel.negate : Rel → Rel
-  | .lt => .ge | .le => .gt | .gt => .le | .ge => .lt | .eq => .ne | .ne => .eq
-
 def Cmp.eval (θ : Valuation) (c : Cmp) : Option Bool := do
   some (c.rel.holds (← c.left.eval θ) (← c.right.eval θ))
 
-def Cmp.Holds (θ : Valuation) (c : Cmp) : Prop := c.eval θ = some true
-
 def Cmp.Assumed (θ : Valuation) (c : Cmp) : Prop := c.eval θ ≠ some false
-
-instance (θ : Valuation) (c : Cmp) : Decidable (c.Holds θ) :=
-  inferInstanceAs (Decidable (_ = _))
-
-instance (θ : Valuation) (c : Cmp) : Decidable (c.Assumed θ) :=
-  inferInstanceAs (Decidable (¬ _ = _))
-
-def Cmp.negate (c : Cmp) : Cmp := { c with rel := c.rel.negate }
-
-instance : OfNat Term n := ⟨.imm n⟩
-instance : Coe String Term := ⟨.sym⟩
-instance : Add Term := ⟨.bin .add⟩
-instance : Sub Term := ⟨.bin .sub⟩
-instance : Mul Term := ⟨.bin .mul⟩
-instance : Div Term := ⟨.bin .div⟩
-instance : Mod Term := ⟨.bin .mod⟩
-
-def Term.lt (a b : Term) : Cmp := ⟨.lt, a, b⟩
-def Term.le (a b : Term) : Cmp := ⟨.le, a, b⟩
-def Term.gt (a b : Term) : Cmp := ⟨.gt, a, b⟩
-def Term.ge (a b : Term) : Cmp := ⟨.ge, a, b⟩
-def Term.eq (a b : Term) : Cmp := ⟨.eq, a, b⟩
-def Term.ne (a b : Term) : Cmp := ⟨.ne, a, b⟩
 
 end Clams

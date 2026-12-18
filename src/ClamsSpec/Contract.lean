@@ -130,7 +130,6 @@ structure Contract where
   pins : List (String × Int) := []
   returnConditions : List ReturnCondition := []
   redZone : Nat := 0
-  stackAlignment : Option Int := none
   deriving Repr, Inhabited
 
 abbrev Lowering := StateM Contract
@@ -142,9 +141,6 @@ def addRegion (kind : RegionKind) (base : String) (length : Term) : Lowering Uni
 
 def addAbstract (register : String) (value : Term) : Lowering Unit :=
   modify fun c => { c with entry := c.entry ++ [(.reg register, value)] }
-
-def addImmediate (register : String) (value : Nat) : Lowering Unit :=
-  addAbstract register (.imm value)
 
 def addAbstractExpressionFrom (argument : Nat) (value : Term) : Lowering Unit :=
   modify fun c =>
@@ -202,9 +198,6 @@ def returnThroughPointer (region : String) (bytes : Nat) : Lowering Unit := do
 
 def allowRedZone (bytes : Nat) : Lowering Unit :=
   modify fun c => { c with redZone := bytes }
-
-def changeAlignment (value : Int) : Lowering Unit :=
-  modify fun c => { c with stackAlignment := some value }
 
 def rejects : Lowering Unit :=
   modify fun c => { c with rejects := true }
