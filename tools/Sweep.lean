@@ -1,8 +1,7 @@
 import ClamsTools
-import ClamsExamples.AwsLc
 open ClamsArm ClamsCert Clams
 
-def all : List (String × List Contract) := contracts_in% ClamsContracts.«crypto-playground»
+
 
 def registers (σ : AState) : String := reprStr ((List.range 31).map σ.regs)
 
@@ -54,7 +53,7 @@ def smallestReserve (c : Contract) (p : Parse.Parsed) (entry : Nat) (image : Lis
 def detail (parsed : List (String × Parse.Parsed)) (symbol : String) : IO Unit := do
   for (_, p) in parsed do
     if let some entry := p.entry symbol then
-      let setup : Setup := ⟨(all.lookup symbol).get!.head!, largestReserve, p.data.size, p.data.toList, p.dataAlign⟩
+      let setup : Setup := ⟨(awsLcContracts.lookup symbol).get!.head!, largestReserve, p.data.size, p.data.toList, p.dataAlign⟩
       let cuts := searchDense setup p.program entry 32
       let fuel := walkFuel p.program
       IO.println s!"entry {entry}, cuts {cuts.map (·.1)}"
@@ -68,7 +67,7 @@ def brief (s : String) : String := (((s.splitOn "\n").head!).take 160).toString
 
 def sweep (dir : String) (only : Option (List String)) : IO Unit := do
   let parsed ← parseAsmDir dir
-  for (symbol, contracts) in all.filter (fun (n, _) => only.all (·.contains n)) do
+  for (symbol, contracts) in awsLcContracts.filter (fun (n, _) => only.all (·.contains n)) do
     let some (file, p) := parsed.find? (fun (_, p) => (p.entry symbol).isSome)
       | IO.println s!"{symbol}\tNOSYMBOL"
     let entry := (p.entry symbol).get!

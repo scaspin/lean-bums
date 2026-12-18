@@ -1,13 +1,6 @@
 import ClamsTools
-import ClamsExamples.Bignum
-import ClamsExamples.AwsLc
 
 open ClamsArm ClamsCert Clams Clams.Lowering
-
-def p384Contracts : List (String × List Contract) :=
-  contracts_in% ClamsContracts.«bignum-playground».«src/p384.rs»
-
-def awsLcContracts : List (String × List Contract) := contracts_in% ClamsContracts.«crypto-playground»
 
 def leanHeader (imports : List String) (contracts : String) : String :=
   String.join (("ClamsCert" :: imports).map (s!"import {·}\n")) ++
