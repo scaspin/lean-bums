@@ -295,17 +295,27 @@ def Setup.storeHosts (setup : Setup) (facts : List Lin) (addr : Lin) (width : Na
 
 def Setup.keepsCell (setup : Setup) (facts : List Lin) (addr : Lin) (width : Nat)
     (hosts : List Region) (c : MemCell) : Bool :=
-  decide (0 < width) && decide (0 < c.width) &&
-  ((hosts.any fun _ => true) &&
+  let apart := fun (_ : Unit) => (hosts.any fun _ => true) &&
     (entails facts ((c.addr.sub addr).addConst (-(width : Int))) ||
-     entails facts ((addr.sub c.addr).addConst (-(c.width : Int)))) ||
-   hosts.any fun r => setup.contract.regions.any fun s => s.name != r.name && inRegion facts s c.addr c.width)
+     entails facts ((addr.sub c.addr).addConst (-(c.width : Int))))
+  let named := fun (s : Region) => c.addr.norm.coeff (.sym s.name) != 0
+  let separate := fun (_ : Unit) => hosts.any fun r =>
+    (setup.contract.regions.filter named ++ setup.contract.regions.filter (!named ·)).any fun s =>
+      s.name != r.name && inRegion facts s c.addr c.width
+  decide (0 < width) && decide (0 < c.width) &&
+  (((c.addr.sub addr).norm.constant?.isSome && apart ()) || separate () || apart ())
+
+def AState.keptCells (σ : AState) (setup : Setup) (addr : Lin) (width : Nat) : List MemCell :=
+  match σ.cells with
+  | [] => []
+  | cells => cells.filter (setup.keepsCell σ.facts addr width (setup.storeHosts σ.facts addr width))
 
 def AState.afterStore (σ : AState) (setup : Setup) (addr : Lin) (width : Nat)
     (value : Option Lin) : AState :=
-  let kept := σ.cells.filter (setup.keepsCell σ.facts addr width (setup.storeHosts σ.facts addr width))
   match addr.offsetFrom .entrySp with
-  | none => if addr.norm.coeff .entrySp = 0 then { σ with cells := kept } else { σ with cells := kept, slots := [] }
+  | none =>
+    if addr.norm.coeff .entrySp = 0 then { σ with cells := σ.keptCells setup addr width }
+    else { σ with cells := σ.keptCells setup addr width, slots := [] }
   | some offset =>
     { σ with slots := freshSlot setup.reserve offset width value ++ forgetOverlapping σ.slots offset width,
              cells := if -(setup.reserve : Int) ≤ offset ∧ offset + width ≤ 0 then σ.cells else [] }

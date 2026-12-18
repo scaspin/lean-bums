@@ -611,8 +611,10 @@ def searchRound (setup : Setup) (p : Program) (heads : List Nat)
   let limits := programLimits p
   let here := fun head => (found.filter (·.1 = head)).map (·.2.2)
   let oldAt := fun head => (cuts.filter (·.1 = head)).map (·.2)
-  let driven := fun head => dataDriven (here head ++ (oldAt head).map (·.toState))
-  let dataCuts := fun head => absorbAllData limits (oldAt head) (here head)
+  let drivenHeads := heads.filter fun head => dataDriven (here head ++ (oldAt head).map (·.toState))
+  let driven := fun head => drivenHeads.contains head
+  let dataCutsAt := drivenHeads.map fun head => (head, absorbAllData limits (oldAt head) (here head))
+  let dataCuts := fun head => (dataCutsAt.lookup head).getD none
   let lossyHeads := heads.filter fun head =>
     if driven head then (dataCuts head).isNone
     else if loopHeads.contains head then false

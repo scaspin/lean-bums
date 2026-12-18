@@ -500,9 +500,11 @@ theorem cellsApart_of {setup : Setup} {θ : Valuation} {s₀ : State} (ctx : Ctx
       ((entails fs ((c.addr.sub addr).addConst (-(w : Int))) = true ∨
         entails fs ((addr.sub c.addr).addConst (-(c.width : Int))) = true) ∨
        ∃ S ∈ setup.contract.regions, ¬S.name = R.name ∧ inRegion fs S c.addr c.width = true) := by
-    rcases hk with ⟨⟨R, hR, -⟩, hap⟩ | ⟨R, hR, hS⟩
+    rcases hk with (⟨-, ⟨R, hR, -⟩, hap⟩ | ⟨R, hR, S, hS, hsep⟩) | ⟨⟨R, hR, -⟩, hap⟩
     · exact ⟨R, hR, Or.inl hap⟩
-    · exact ⟨R, hR, Or.inr hS⟩
+    · refine ⟨R, hR, Or.inr ⟨S, ?_, hsep⟩⟩
+      rcases List.mem_append.mp hS with h | h <;> exact (List.mem_filter.mp h).1
+    · exact ⟨R, hR, Or.inl hap⟩
   obtain ⟨LR, hLR, r1, r2⟩ := inRegion_sound hfs hin
   have hlenR : R.length.eval θ = some (LR.eval (envOf setup.image θ s₀ vs)) :=
     termLin_sound (envOf setup.image θ s₀ vs) R.length hLR
@@ -698,9 +700,12 @@ theorem store_sound {setup : Setup} (h : Rel setup.reserve env σ s) (hsp : env.
   · unfold AState.afterStore; split <;> (try split) <;> exact h.low
   · intro c hc
     obtain ⟨hAW, hcase, -, happ⟩ := hfoot
-    have keep : ∀ c ∈ σ.cells.filter (setup.keepsCell σ.facts addr w (setup.storeHosts σ.facts addr w)),
+    have keep : ∀ c ∈ σ.keptCells setup addr w,
         CellOk setup.reserve env (writeBytes s.mem A x w) c := by
       intro c hc
+      unfold AState.keptCells at hc
+      split at hc
+      · simp at hc
       obtain ⟨hmem, hk⟩ := List.mem_filter.mp hc
       obtain ⟨h0, hW, hside, hm⟩ := h.cells c hmem
       have hfar := happ σ.facts h.facts c hk
