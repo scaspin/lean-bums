@@ -205,10 +205,10 @@ def Setup.stackFits (setup : Setup) (addr : Lin) (width : Nat) (spBefore spAfter
     decide (addr.norm.coeff .entrySp = 1) &&
     entails facts (d.addConst setup.reserve) &&
     entails facts ((Lin.ofConst (setup.contract.stackArgumentBytes - width)).sub d) &&
-    entails facts (db.scale (-1)) && entails facts (da.scale (-1)) &&
-    entails facts (db.addConst setup.reserve) && entails facts (da.addConst setup.reserve) &&
+    entails facts (db.scale (-1)) && (da == db || entails facts (da.scale (-1))) &&
+    entails facts (db.addConst setup.reserve) && (da == db || entails facts (da.addConst setup.reserve)) &&
     entails facts ((d.sub db).addConst setup.contract.redZone) &&
-    entails facts ((d.sub da).addConst setup.contract.redZone)
+    (da == db || entails facts ((d.sub da).addConst setup.contract.redZone))
   | _, _ => false
 
 def Setup.dataFits (setup : Setup) (kind : AccessKind) (addr : Lin) (width : Nat) : Bool :=

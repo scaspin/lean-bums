@@ -392,16 +392,26 @@ theorem accessOk_cases {setup : Setup} {facts : List Lin} {env : Env} (hfacts : 
       · unfold Setup.stackSymFits at hs
         split at hs
         · rename_i lb la _ _ _
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at hs
+          simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hs
           obtain ⟨⟨⟨⟨⟨⟨⟨⟨hc, g1⟩, g2⟩, g3⟩, g4⟩, g5⟩, g6⟩, g7⟩, g8⟩ := hs
           have e1 := entails_sound env g1 hfacts
           have e2 := entails_sound env g2 hfacts
           have e3 := entails_sound env g3 hfacts
-          have e4 := entails_sound env g4 hfacts
           have e5 := entails_sound env g5 hfacts
-          have e6 := entails_sound env g6 hfacts
           have e7 := entails_sound env g7 hfacts
-          have e8 := entails_sound env g8 hfacts
+          have e4 : 0 ≤ ((la.sub (Lin.atom .entrySp)).norm.scale (-1)).eval env := by
+            rcases g4 with hq | g4
+            · rw [eq_of_beq hq]; exact e3
+            · exact entails_sound env g4 hfacts
+          have e6 : 0 ≤ ((la.sub (Lin.atom .entrySp)).norm.addConst setup.reserve).eval env := by
+            rcases g6 with hq | g6
+            · rw [eq_of_beq hq]; exact e5
+            · exact entails_sound env g6 hfacts
+          have e8 : 0 ≤ (((addr.sub (Lin.atom .entrySp)).norm.sub (la.sub (Lin.atom .entrySp)).norm).addConst
+              setup.contract.redZone).eval env := by
+            rcases g8 with hq | g8
+            · rw [eq_of_beq hq]; exact e7
+            · exact entails_sound env g8 hfacts
           simp only [Lin.eval_addConst, Lin.eval_sub, Lin.eval_ofConst, Lin.eval_norm,
             Lin.eval_atom, Lin.eval_scale] at e1 e2 e3 e4 e5 e6 e7 e8
           refine ⟨addr.eval env - Atom.eval env .entrySp, lb.eval env - Atom.eval env .entrySp,
